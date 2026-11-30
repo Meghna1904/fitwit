@@ -1,0 +1,660 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { Miniflare } from 'miniflare'
+import { createApp } from '../src/worker/app'
+import { currentUser, type Env } from '../src/worker/auth'
+import { EASY_WALK_ID, PROGRAM, prescribedItem } from '../src/shared/program'
+import { EXERCISES, SKILLS, exerciseById } from '../src/shared/catalog'
+import { evaluateProgression } from '../src/shared/progression'
+import { levelForXp, xpNeededForLevel } from '../src/shared/xp'
+import type { Bootstrap, Dashboard, SkillView } from '../src/shared/types'
+
+const runtime = new Miniflare({
+  workers: [
+    {
+      config: {
+        name: 'level-up-test-db',
+        compatibilityDate: '2026-11-11',
+        manifest: {
+          mainModule: 'index.js',
+          modules: {
+            'index.js': {
+              type: 'esm',
+              contents: 'export default { fetch() { return new Response("test") } }',
+            },
+          },
+        },
+        env: { DB: { type: 'd1', name: 'level-up-test' } },
+      },
+    },
+  ],
+  port: 0,
+})
+
+let env: Env
+
+beforeAll(async () => {
+  const db = await runtime.getD1Database('DB')
+  env = {
+    DB: db as unknown as D1Database,
+    APP_ORIGIN: 'https://levelup.example.test',
+    ASSETS: {
+      fetch: async () => new Response('public page'),
+    } as unknown as Fetcher,
+  }
+}, 25_000)
+
+afterAll(() => runtime.dispose())
+
+const app = createApp(async (request) => {
+  const sub = request.headers.get('test-user')
+  return sub ? { sub, name: sub } : null
+})
+
+// The app takes "today" from the client and stores sessions at the real wall clock, so the
+// suite pins both to the actual UTC day instead of a literal date that expires.
+const TODAY = new Date().toISOString().slice(0, 10)
+const DEVICE_QUERY = `today=${TODAY}&tz=0`
+
+const call = (
+  path: string,
+  user?: string,
+  method = 'GET',
+  body?: unknown,
+  origin = env.APP_ORIGIN!,
+) =>
+  app.request(
+    `https://levelup.example.test${path}`,
+    {
+      method,
+      headers: {
+        ...(user ? { 'test-user': user } : {}),
+        Origin: origin,
+        'Content-Type': 'application/json',
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    },
+    env,
+  )
+
+const bootstrap = async (user: string) =>
+  (await (await call(`/api/bootstrap?${DEVICE_QUERY}`, user)).json()) as Bootstrap
+
+const quiz = (skills: SkillView[], id: string) => skills.find((view) => view.skill.id === id)!
+
+const xpTotal = async (user: string) => {
+  const response = await call('/api/export', user)
+  const payload = (await response.json()) as { xp: { amount: number }[] }
+  return payload.xp.reduce((total, event) => total + event.amount, 0)
+}
+
+describe('catalog and beginner programme integrity', () => {
+  test('the five-day restart builds up from ten minutes of exercise and walking', () => {
+    expect(PROGRAM.map((day) => day.exerciseMinutes)).toEqual([10, 10, 11, 11, 12])
+    expect(PROGRAM.map((day) => day.items.at(-1))).toEqual(
+      [600, 600, 660, 660, 720].map((hold) => ({ exerciseId: EASY_WALK_ID, sets: 1, hold })),
+    )
+    expect(PROGRAM.filter((day) => day.items.some((item) => item.exerciseId === 'assisted-squat'))
+      .map((day) => day.index)).toEqual([1, 3, 5])
+    expect(prescribedItem('assisted-squat')).toMatchObject({ sets: 1, reps: 5 })
+    expect(PROGRAM[2]!.items.find((item) => item.exerciseId === 'assisted-squat')).toMatchObject({ reps: 6 })
+    expect(PROGRAM[4]!.items.find((item) => item.exerciseId === 'wall-pushup')).toMatchObject({ reps: 6 })
+  })
+
+  test('every session keeps strength volume low and starts at the easiest variations', () => {
+    for (const day of PROGRAM) {
+      expect(day.warmupMinutes).toBe(2)
+      for (const item of day.items) {
+        expect(item.sets).toBe(1)
+        if (item.exerciseId === EASY_WALK_ID || item.exerciseId === 'full-body-warmup') continue
+        if (item.reps !== undefined) expect(item.reps).toBeLessThanOrEqual(7)
+        if (item.hold !== undefined) expect(item.hold).toBeLessThanOrEqual(20)
+      }
+    }
+    for (const skill of SKILLS) {
+      const first = skill.chain.findIndex((id) => prescribedItem(id))
+      expect(first, `${skill.id} seeded above the easiest variation`).toBeLessThanOrEqual(0)
+    }
+  })
+
+  test('every programme item, skill link and variation exists with complete guidance', () => {
+    for (const day of PROGRAM)
+      for (const item of day.items)
+        expect(exerciseById(item.exerciseId), `${day.name}: ${item.exerciseId}`).toBeDefined()
+
+    for (const skill of SKILLS) {
+      expect(skill.chain.length).toBeGreaterThan(0)
+      for (const id of skill.chain) {
+        const exercise = exerciseById(id)
+        expect(exercise, `${skill.id}: ${id}`).toBeDefined()
+        expect(exercise!.startingPosition.length).toBeGreaterThan(10)
+        expect(exercise!.execution.length).toBeGreaterThan(0)
+        expect(exercise!.breathing.length).toBeGreaterThan(3)
+        expect(exercise!.mistakes.length).toBeGreaterThan(0)
+        expect(exercise!.safety.length).toBeGreaterThan(0)
+      }
+    }
+    for (const exercise of EXERCISES) {
+      if (exercise.easierId) expect(exerciseById(exercise.easierId)).toBeDefined()
+      if (exercise.harderId) expect(exerciseById(exercise.harderId)).toBeDefined()
+    }
+    // Every equipment-dependent skill is optional and never part of a chain milestone.
+    for (const exercise of EXERCISES.filter((entry) => entry.optional))
+      expect(exercise.equipment.some((tag) => tag.startsWith('optional'))).toBe(true)
+    expect(EXERCISES.length).toBeGreaterThan(80)
+  })
+
+  test('progression engine is conservative and never rewards poor form', () => {
+    const push = SKILLS.find((skill) => skill.id === 'push')!
+    const target = { sets: 3, reps: 10, hold: null }
+    const day = 86_400_000
+    const clean = (completedAt: number) => ({
+      sessionId: `s-${completedAt}`,
+      completedAt,
+      sets: [1, 2, 3].map(() => ({ reps: 10, holdSeconds: 0, difficulty: 2, form: 5 })),
+    })
+    const single = evaluateProgression({
+      skill: push,
+      currentExerciseId: 'standard-pushup',
+      target,
+      history: [clean(Date.now() - day)],
+    })
+    expect(single.status).not.toBe('ready')
+
+    const ready = evaluateProgression({
+      skill: push,
+      currentExerciseId: 'standard-pushup',
+      target,
+      history: [clean(Date.now() - day), clean(Date.now() - 3 * day), clean(Date.now() - 6 * day)],
+    })
+    expect(ready.status).toBe('ready')
+    expect(ready.nextExerciseId).toBe('tempo-pushup')
+
+    const poorForm = evaluateProgression({
+      skill: push,
+      currentExerciseId: 'standard-pushup',
+      target,
+      history: [clean(Date.now() - day), clean(Date.now() - 3 * day), clean(Date.now() - 6 * day)].map(
+        (entry) => ({
+          ...entry,
+          sets: entry.sets.map((set) => ({ ...set, form: 2 })),
+        }),
+      ),
+    })
+    expect(poorForm.status).toBe('deload')
+
+    const unrated = evaluateProgression({
+      skill: push,
+      currentExerciseId: 'standard-pushup',
+      target,
+      history: [
+        {
+          sessionId: 'x',
+          completedAt: Date.now() - day,
+          sets: [{ reps: 12, holdSeconds: 0, difficulty: null, form: null }],
+        },
+      ],
+    })
+    expect(unrated.status).not.toBe('ready')
+  })
+
+  test('XP curve is monotonic and ranks follow levels', () => {
+    expect(xpNeededForLevel(2)).toBeGreaterThan(xpNeededForLevel(1))
+    expect(levelForXp(0)).toMatchObject({ level: 1, rank: 'E' })
+    expect(levelForXp(10_000).level).toBeGreaterThan(1)
+    expect(levelForXp(80_000).rank).not.toBe('E')
+  })
+})
+
+describe('authentication, authorisation and isolation', () => {
+  test('private endpoints refuse anonymous access and public assets stay public', async () => {
+    for (const [path, method] of [
+      ['/api/bootstrap', 'GET'],
+      ['/api/analytics', 'GET'],
+      ['/api/sessions', 'POST'],
+      ['/api/journal', 'POST'],
+      ['/api/skills/push/progress', 'POST'],
+      ['/api/export', 'GET'],
+    ] as const) {
+      const response = await call(path, undefined, method)
+      expect(response.status, `${method} ${path}`).toBe(401)
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    }
+    expect((await call('/api/health')).status).toBe(200)
+    expect(await (await call('/')).text()).toBe('public page')
+    const session = await call('/api/session')
+    expect(await session.json()).toMatchObject({ user: null, mode: 'setup', database: true })
+  })
+
+  test('cross-origin writes are refused and oversized bodies rejected', async () => {
+    expect(
+      (await call('/api/sessions', 'mallory', 'POST', { dayIndex: 1 }, 'https://evil.example'))
+        .status,
+    ).toBe(403)
+    expect(
+      (
+        await app.request(
+          'https://levelup.example.test/api/sessions',
+          { method: 'POST', headers: { 'test-user': 'mallory' } },
+          env,
+        )
+      ).status,
+    ).toBe(403)
+    const oversized = await call('/api/journal', 'mallory', 'POST', {
+      entryDate: TODAY,
+      energy: 3,
+      sleep: 3,
+      soreness: 3,
+      difficulty: 3,
+      notes: 'x'.repeat(960_000),
+    })
+    expect(oversized.status).toBe(413)
+  })
+
+  test('two accounts never see each other’s data', async () => {
+    const alice = await bootstrap('alice')
+    expect(alice.dashboard.totalWorkouts).toBe(0)
+    expect(alice.skills).toHaveLength(SKILLS.length)
+    expect(alice.plan.days).toHaveLength(5)
+    expect(alice.plan.schedule['6']).toBe(0)
+    expect(alice.activeSession).toBeNull()
+    expect(quiz(alice.skills, 'push').currentExercise.id).toBe('wall-pushup')
+    // Monday–Friday map to programme days 1–5 in the default schedule; weekends rest.
+    const weekdayOfToday = new Date(`${TODAY}T00:00:00Z`).getUTCDay() || 7
+    expect(alice.dashboard.today.dayIndex).toBe(weekdayOfToday <= 5 ? weekdayOfToday : 0)
+
+    const started = await call('/api/sessions', 'alice', 'POST', { dayIndex: 1 })
+    expect(started.status).toBe(201)
+    const { session } = (await started.json()) as { session: { id: string } }
+    const logged = await call(`/api/sessions/${session.id}/sets`, 'alice', 'POST', {
+      exerciseId: 'wall-pushup',
+      setIndex: 1,
+      reps: 12,
+      holdSeconds: 0,
+      difficulty: 2,
+      form: 5,
+    })
+    expect(logged.status).toBe(201)
+
+    const bob = await bootstrap('bob')
+    expect(bob.dashboard.totalWorkouts).toBe(0)
+    expect(bob.activeSession).toBeNull()
+    expect(await (await call(`/api/sessions/${session.id}/sets`, 'bob', 'POST', {
+      exerciseId: 'wall-pushup',
+      setIndex: 2,
+      reps: 5,
+      holdSeconds: 0,
+      difficulty: 3,
+      form: 3,
+    })).status).toBe(404)
+    expect((await call(`/api/sessions/${session.id}/cancel`, 'bob', 'POST')).status).toBe(404)
+    expect((await call('/api/sessions', 'bob', 'POST', { dayIndex: 2 })).status).toBe(201)
+  })
+
+  test('local preview identity never activates on hosted origins', async () => {
+    expect(await currentUser(new Request('https://levelup.example.test/'), {} as Env)).toBeNull()
+    expect(
+      await currentUser(new Request('http://localhost:5000/'), {
+        APP_ORIGIN: 'https://levelup.example.test',
+      } as Env),
+    ).toBeNull()
+    expect(
+      await currentUser(new Request('http://localhost:5000/'), {} as Env),
+    ).toMatchObject({ sub: 'local-preview' })
+  })
+})
+
+describe('workout sessions, sets, XP and recovery', () => {
+  const user = 'hunter'
+
+  test('a session saves sets immediately and restores after an interrupted workout', async () => {
+    const started = await call('/api/sessions', user, 'POST', { dayIndex: 1 })
+    expect(started.status).toBe(201)
+    const { session } = (await started.json()) as { session: { id: string; dayName: string } }
+    expect(session.dayName).toBe('Day 1 — Gentle Full Body')
+
+    // Re-requesting while active resumes the same session instead of creating another.
+    const resumed = await call('/api/sessions', user, 'POST', { dayIndex: 3 })
+    const resumedBody = (await resumed.json()) as { resumed: boolean; session: { id: string } }
+    expect(resumedBody.resumed).toBe(true)
+    expect(resumedBody.session.id).toBe(session.id)
+
+    for (const [setIndex, reps] of [
+      [1, 15],
+      [2, 15],
+      [3, 12],
+    ] as const) {
+      const response = await call(`/api/sessions/${session.id}/sets`, user, 'POST', {
+        exerciseId: 'wall-angels',
+        setIndex,
+        reps,
+        holdSeconds: 0,
+        difficulty: 2,
+        form: 4,
+      })
+      expect(response.status).toBe(201)
+    }
+    // Re-logging the same set updates it rather than duplicating.
+    await call(`/api/sessions/${session.id}/sets`, user, 'POST', {
+      exerciseId: 'wall-angels',
+      setIndex: 2,
+      reps: 16,
+      holdSeconds: 0,
+      difficulty: 2,
+      form: 5,
+    })
+
+    const restored = await bootstrap(user)
+    expect(restored.activeSession?.id).toBe(session.id)
+    expect(restored.activeSession?.sets?.length).toBe(3)
+    expect(
+      restored.activeSession?.sets?.find((set) => set.setIndex === 2)?.reps,
+    ).toBe(16)
+    expect(restored.dashboard.today.activeSessionId).toBe(session.id)
+  })
+
+  test('validation rejects impossible set data', async () => {
+    const state = await bootstrap(user)
+    const sessionId = state.activeSession!.id
+    for (const body of [
+      { exerciseId: 'not-real', setIndex: 1, reps: 5 },
+      { exerciseId: 'wall-pushup', setIndex: 0, reps: 5 },
+      { exerciseId: 'wall-pushup', setIndex: 1, reps: 0, holdSeconds: 0 },
+      { exerciseId: 'wall-pushup', setIndex: 1, reps: 5, difficulty: 9 },
+      { exerciseId: 'wall-pushup', setIndex: 1, reps: 5, form: 0 },
+    ])
+      expect(
+        (await call(`/api/sessions/${sessionId}/sets`, user, 'POST', body)).status,
+        JSON.stringify(body),
+      ).toBe(400)
+  })
+
+  test('completion awards XP once, records a personal record and unlocks achievements', async () => {
+    const state = await bootstrap(user)
+    const sessionId = state.activeSession!.id
+    const walk = await call(`/api/sessions/${sessionId}/sets`, user, 'POST', {
+      exerciseId: EASY_WALK_ID,
+      setIndex: 1,
+      holdSeconds: 600,
+    })
+    expect(walk.status).toBe(201)
+    const completed = await call(`/api/sessions/${sessionId}/complete`, user, 'POST', {
+      difficulty: 2,
+      energy: 4,
+      soreness: 1,
+      notes: 'Felt controlled.',
+    })
+    expect(completed.status).toBe(200)
+    const body = (await completed.json()) as {
+      summary: {
+        setsCompleted: number
+        totalReps: number
+        totalHoldSeconds: number
+        walkSeconds: number
+        xpEarned: number
+        personalRecords: { exerciseId: string }[]
+        achievements: { id: string }[]
+        recovery: string
+      }
+    }
+    expect(body.summary.setsCompleted).toBe(4)
+    expect(body.summary.walkSeconds).toBe(600)
+    expect(body.summary.totalHoldSeconds).toBe(0)
+    expect(body.summary.totalReps).toBe(43)
+    expect(body.summary.xpEarned).toBeGreaterThan(0)
+    expect(body.summary.personalRecords.some((record) => record.exerciseId === 'wall-angels')).toBe(
+      true,
+    )
+    expect(body.summary.achievements.map((entry) => entry.id)).toContain('first-workout')
+    expect(body.summary.personalRecords.some((record) => record.exerciseId === EASY_WALK_ID)).toBe(false)
+    expect(body.summary.recovery.length).toBeGreaterThan(20)
+
+    const xpAfterFirst = await xpTotal(user)
+    expect(xpAfterFirst).toBeGreaterThan(0)
+
+    const repeat = await call(`/api/sessions/${sessionId}/complete`, user, 'POST', {})
+    expect(repeat.status).toBe(200)
+    expect((await repeat.json()) as object).toMatchObject({ alreadyCompleted: true })
+    expect(await xpTotal(user)).toBe(xpAfterFirst)
+
+    // Repeated bootstraps never re-award achievement or session XP.
+    await bootstrap(user)
+    await bootstrap(user)
+    expect(await xpTotal(user)).toBe(xpAfterFirst)
+
+    const after = await bootstrap(user)
+    expect(after.activeSession).toBeNull()
+    expect(after.dashboard.totalWorkouts).toBe(1)
+    expect(after.dashboard.streak).toBeGreaterThanOrEqual(1)
+    expect(after.dashboard.recentSessions[0]?.dayName).toContain('Day 1')
+    expect(after.dashboard.achievements.find((entry) => entry.id === 'first-workout')?.unlockedAt)
+      .toBeTruthy()
+    expect(after.journal[0]?.notes).toBe('Felt controlled.')
+  })
+
+  test('cancelling discards the session without awarding XP', async () => {
+    const before = await xpTotal(user)
+    const started = await call('/api/sessions', user, 'POST', { dayIndex: 2 })
+    const { session } = (await started.json()) as { session: { id: string } }
+    await call(`/api/sessions/${session.id}/sets`, user, 'POST', {
+      exerciseId: 'squat',
+      setIndex: 1,
+      reps: 15,
+      holdSeconds: 0,
+      difficulty: 3,
+      form: 4,
+    })
+    expect((await call(`/api/sessions/${session.id}/cancel`, user, 'POST')).status).toBe(200)
+    expect((await call(`/api/sessions/${session.id}/complete`, user, 'POST', {})).status).toBe(409)
+    expect(await xpTotal(user)).toBe(before)
+    const state = await bootstrap(user)
+    expect(state.activeSession).toBeNull()
+    expect(state.dashboard.totalWorkouts).toBe(1)
+  })
+})
+
+describe('progression, schedule and analytics', () => {
+  const user = 'scheduler'
+
+  test('manual progression actions move along the chain and can be reversed', async () => {
+    const start = await bootstrap(user)
+    expect(quiz(start.skills, 'push').position).toBe(1)
+
+    const accepted = await call('/api/skills/push/progress', user, 'POST', { action: 'accept' })
+    expect(accepted.status).toBe(200)
+    expect(((await accepted.json()) as { currentExerciseId: string }).currentExerciseId).toBe(
+      'incline-wall-pushup',
+    )
+
+    const easier = await call('/api/skills/push/progress', user, 'POST', {
+      action: 'choose-easier',
+    })
+    expect(((await easier.json()) as { currentExerciseId: string }).currentExerciseId).toBe(
+      'wall-pushup',
+    )
+
+    const adjusted = await call('/api/skills/plank/progress', user, 'POST', {
+      action: 'adjust-targets',
+      targets: { sets: 4, hold: 45 },
+    })
+    expect(adjusted.status).toBe(200)
+    expect(await adjusted.json()).toMatchObject({ targets: { sets: 4, hold: 45 } })
+
+    const discomfort = await call('/api/skills/plank/progress', user, 'POST', {
+      action: 'discomfort',
+    })
+    expect(discomfort.status).toBe(200)
+    const reduced = (await discomfort.json()) as { targets: { sets: number; hold: number } }
+    expect(reduced.targets.sets).toBe(3)
+    expect(reduced.targets.hold).toBeLessThan(45)
+
+    expect(
+      (await call('/api/skills/not-a-skill/progress', user, 'POST', { action: 'accept' })).status,
+    ).toBe(404)
+    expect(
+      (await call('/api/skills/push/progress', user, 'POST', { action: 'become-god' })).status,
+    ).toBe(400)
+  })
+
+  test('schedule customisation persists and refuses invalid weeks', async () => {
+    const updated = await call('/api/plan/schedule', user, 'PUT', {
+      schedule: { '6': 1, '7': 0 },
+      weeklyGoal: 6,
+    })
+    expect(updated.status).toBe(200)
+    const state = await bootstrap(user)
+    expect(state.plan.schedule['6']).toBe(1)
+    expect(state.plan.weeklyGoal).toBe(6)
+
+    expect(
+      (await call('/api/plan/schedule', user, 'PUT', {
+        schedule: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, '6': 0, '7': 0 },
+      })).status,
+    ).toBe(400)
+    expect(
+      (await call('/api/plan/schedule', user, 'PUT', { schedule: { '9': 1 } })).status,
+    ).toBe(400)
+  })
+
+  test('analytics and calendar are built from stored sessions, not placeholders', async () => {
+    const started = await call('/api/sessions', user, 'POST', { dayIndex: 3 })
+    const { session } = (await started.json()) as { session: { id: string } }
+    for (const [setIndex, hold] of [
+      [1, 30],
+      [2, 30],
+      [3, 30],
+    ] as const)
+      await call(`/api/sessions/${session.id}/sets`, user, 'POST', {
+        exerciseId: 'side-plank',
+        setIndex,
+        reps: 0,
+        holdSeconds: hold,
+        difficulty: 3,
+        form: 4,
+      })
+    await call(`/api/sessions/${session.id}/complete`, user, 'POST', { difficulty: 3 })
+
+    const analytics = (await (await call(`/api/analytics?${DEVICE_QUERY}`, user)).json()) as {
+      exerciseCount: number
+      exercises: { exerciseId: string; sessions: number; bestHold: number }[]
+      holdSecondsByPathway: Record<string, number>
+      weekly: { sessions: number; holdSeconds: number }[]
+    }
+    expect(analytics.exerciseCount).toBe(1)
+    expect(analytics.exercises[0]).toMatchObject({ exerciseId: 'side-plank', bestHold: 30 })
+    expect(analytics.holdSecondsByPathway.core).toBe(90)
+    expect(analytics.weekly.at(-1)?.sessions).toBe(1)
+
+    const month = TODAY.slice(0, 7)
+    const calendar = (await (
+      await call(`/api/calendar?month=${month}&${DEVICE_QUERY}`, user)
+    ).json()) as {
+      days: { date: string; weekday: number; status: string; planName: string | null }[]
+    }
+    const [year, monthNumber] = month.split('-').map(Number)
+    expect(calendar.days).toHaveLength(new Date(Date.UTC(year!, monthNumber!, 0)).getUTCDate())
+    expect(calendar.days[0]?.date).toBe(`${month}-01`)
+    expect(calendar.days.find((day) => day.date === TODAY)?.status).toBe('completed')
+    // The weekly template keeps Sunday as the only rest day.
+    const restDay = calendar.days.find((day) => day.date !== TODAY && day.status === 'rest')
+    expect(restDay?.weekday).toBe(7)
+    expect(calendar.days.every((day) => typeof day.status === 'string')).toBe(true)
+
+    const history = (await (
+      await call('/api/exercises/side-plank/history', user)
+    ).json()) as { points: { bestHold: number; sets: number }[] }
+    expect(history.points[0]).toMatchObject({ bestHold: 30, sets: 3 })
+
+    expect((await call('/api/exercises/unknown-exercise/history', user)).status).toBe(404)
+  })
+
+  test('journal and measurements validate and stay per-user', async () => {
+    const first = await call('/api/journal', user, 'POST', {
+      entryDate: TODAY,
+      energy: 4,
+      sleep: 2,
+      soreness: 2,
+      difficulty: 3,
+      notes: 'Short sleep.',
+    })
+    expect(first.status).toBe(200)
+    const advice = (await first.json()) as { recovery: string }
+    expect(advice.recovery).toContain('sleep')
+
+    const second = await call('/api/journal', user, 'POST', {
+      entryDate: TODAY,
+      energy: 5,
+      sleep: 4,
+      soreness: 1,
+      difficulty: 2,
+      notes: 'Better after a nap.',
+    })
+    expect(second.status).toBe(200)
+    const state = await bootstrap(user)
+    expect(state.journal.filter((entry) => entry.entryDate === TODAY)).toHaveLength(1)
+    expect(state.journal[0]?.notes).toBe('Better after a nap.')
+
+    const measurement = await call('/api/measurements', user, 'POST', {
+      measuredAt: TODAY,
+      weightKg: 70.5,
+      waistCm: 78,
+    })
+    expect(measurement.status).toBe(201)
+    expect((await call('/api/measurements', user, 'POST', { measuredAt: TODAY })).status).toBe(
+      400,
+    )
+    expect(
+      (await call('/api/measurements', user, 'POST', {
+        measuredAt: TODAY,
+        weightKg: 5000,
+      })).status,
+    ).toBe(400)
+
+    const other = await bootstrap('stranger')
+    expect(other.journal).toHaveLength(0)
+    expect(other.measurements).toHaveLength(0)
+  })
+})
+
+describe('error handling', () => {
+  test('malformed JSON and unknown endpoints return structured errors', async () => {
+    const malformed = await app.request(
+      'https://levelup.example.test/api/journal',
+      {
+        method: 'POST',
+        headers: {
+          'test-user': 'error-user',
+          Origin: env.APP_ORIGIN!,
+          'Content-Type': 'application/json',
+        },
+        body: 'not json',
+      },
+      env,
+    )
+    expect(malformed.status).toBe(400)
+    expect((await malformed.json()) as object).toHaveProperty('error')
+    const missing = await call('/api/does-not-exist', 'error-user')
+    expect(missing.status).toBe(404)
+    expect((await missing.json()) as object).toHaveProperty('error')
+  })
+
+  test('dashboard refuses to invent progress before any session exists', async () => {
+    const state = await bootstrap('empty-user')
+    const dashboard: Dashboard = state.dashboard
+    expect(dashboard.totalWorkouts).toBe(0)
+    expect(dashboard.streak).toBe(0)
+    expect(dashboard.level).toMatchObject({ level: 1, xp: 0 })
+    expect(dashboard.records).toHaveLength(0)
+    expect(dashboard.recentSessions).toHaveLength(0)
+    expect(dashboard.achievements.every((entry) => entry.unlockedAt === null)).toBe(true)
+    // Skills start where the imported programme already trains, with the
+    // programme's own sets and reps — not at an easier substitute.
+    const squat = quiz(state.skills, 'squat')
+    expect(squat.currentExercise.id).toBe('assisted-squat')
+    expect(squat.state.targetSets).toBe(1)
+    expect(squat.state.targetReps).toBe(5)
+    const balance = quiz(state.skills, 'balance')
+    expect(balance.state.targetHold).toBe(10)
+    // No variation may count as cleared before a measured set has met its target.
+    expect(dashboard.pathways.every((entry) => entry.cleared === 0)).toBe(true)
+  })
+})

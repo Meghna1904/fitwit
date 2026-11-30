@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "dist/client",
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/fitweb?__fitweb_path=/api/:path*" },
+    { "source": "/:page(train|pathways|library|calendar|journal|achievements|settings)", "destination": "/index.html" }
+  ]
+}

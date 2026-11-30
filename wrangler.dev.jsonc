@@ -1,0 +1,15 @@
+{
+  // Local development only. The Worker runs with its own local D1 database;
+  // Sites provisions the hosted database separately (see deploy.json).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fitweb-dev",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-11",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "level-up-dev",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}
