@@ -3,8 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#fdf7f5" />
+    <script>
+      try {
+        if (localStorage.getItem('fitweb-theme') === 'dark') {
+          document.documentElement.dataset.theme = 'dark'
+          document.querySelector('meta[name="theme-color"]').content = '#101419'
+        }
+      } catch {
+        // The toggle still works for this visit when storage is unavailable.
+      }
+    </script>
     <meta
       name="description"
       content="Fitweb — a beginner-friendly home training system: short gentle workouts, simple progression, a recovery journal and a private record of your progress."

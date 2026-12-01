@@ -95,6 +95,34 @@ export default function App() {
 function Shell() {
   const { data, session, loading, error, setError, path, navigate, refresh } = useApp()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [darkMode, setDarkMode] = useState(() => document.documentElement.dataset.theme === 'dark')
+
+  function toggleTheme() {
+    const next = darkMode ? 'light' : 'dark'
+    document.documentElement.dataset.theme = next
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute(
+      'content', next === 'dark' ? '#101419' : '#fdf7f5',
+    )
+    setDarkMode(next === 'dark')
+    try {
+      localStorage.setItem('fitweb-theme', next)
+    } catch {
+      // The current page keeps the selected theme when storage is unavailable.
+    }
+  }
+
+  const themeToggle = (
+    <button
+      className="icon-btn theme-toggle"
+      type="button"
+      aria-label="Dark mode"
+      aria-pressed={darkMode}
+      title="Dark mode"
+      onClick={toggleTheme}
+    >
+      <Icon name="moon" size={18} />
+    </button>
+  )
 
   useEffect(() => {
     setMenuOpen(false)
@@ -126,9 +154,12 @@ function Shell() {
     return (
       <div className="auth-screen">
         <div className="auth-card">
-          <div className="splash__mark">
-            <span>FIT</span>
-            <span>WEB</span>
+          <div className="auth-card__top">
+            <div className="splash__mark">
+              <span>FIT</span>
+              <span>WEB</span>
+            </div>
+            {themeToggle}
           </div>
           <span className="eyebrow">Beginner-friendly home training</span>
           <h1>Your training record is private.</h1>
@@ -201,14 +232,17 @@ function Shell() {
   return (
     <div className={`shell ${focusMode ? 'is-focus' : ''}`}>
       <aside className="sidebar">
-        <a className="brand" href="/" onClick={(event) => { event.preventDefault(); navigate('/') }}>
-          <span className="brand__mark">
-            <Icon name="bolt" size={18} />
-          </span>
-          <span className="brand__word">
-            FIT<span>WEB</span>
-          </span>
-        </a>
+        <div className="sidebar__top">
+          <a className="brand" href="/" onClick={(event) => { event.preventDefault(); navigate('/') }}>
+            <span className="brand__mark">
+              <Icon name="bolt" size={18} />
+            </span>
+            <span className="brand__word">
+              FIT<span>WEB</span>
+            </span>
+          </a>
+          {themeToggle}
+        </div>
 
         <nav className="nav" aria-label="Main navigation">
           {ROUTES.map((item) => {
@@ -267,6 +301,7 @@ function Shell() {
             </span>
           </a>
           <div className="row">
+            {themeToggle}
             <span className="hunter-chip__rank">{data.dashboard.level.rank}</span>
             <button
               className="icon-btn"

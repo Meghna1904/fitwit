@@ -31,6 +31,7 @@ export type IconName =
   | 'rotate'
   | 'scale'
   | 'heart'
+  | 'moon'
 
 const paths: Record<IconName, string> = {
   grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -65,6 +66,7 @@ const paths: Record<IconName, string> = {
   rotate: 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5',
   scale: 'M12 3v18M5 8h14M7 8l-3 6h6L7 8ZM17 8l-3 6h6l-3-6Z',
   heart: 'M12 20s-7-4.5-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.5-7 9-7 9Z',
+  moon: 'M20.8 14.2A9 9 0 0 1 9.8 3.2a9 9 0 1 0 11 11Z',
 }
 
 export function Icon({

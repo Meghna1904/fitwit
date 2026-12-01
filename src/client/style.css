@@ -3,6 +3,7 @@
    Warm cream, soft white panels, plum type, rose accent.
    =========================================================== */
 :root {
+  color-scheme: light;
   --bg: #fdf7f5;
   --bg-soft: #fbf1ee;
   --panel: #ffffff;
@@ -27,6 +28,28 @@
   --radius-sm: 12px;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --shadow: 0 22px 48px -30px rgba(122, 72, 92, 0.45);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101419;
+  --bg-soft: #131a21;
+  --panel: #171e26;
+  --panel-2: #1e2731;
+  --panel-3: #293642;
+  --line: rgba(174, 201, 224, 0.16);
+  --line-strong: rgba(174, 201, 224, 0.32);
+  --text: #ecf3fa;
+  --grey-1: #d4deea;
+  --grey-2: #aebdcc;
+  --grey-3: #95a6b7;
+  --accent: #7ed3ff;
+  --accent-soft: #a8e2ff;
+  --accent-deep: #6ac9fb;
+  --accent-glow: rgba(126, 211, 255, 0.2);
+  --warn: #ffbd76;
+  --danger: #ffa4a4;
+  --shadow: 0 22px 48px -30px rgba(0, 0, 0, 0.85);
 }
 
 * {
@@ -128,7 +151,7 @@ li + li {
 
 ::selection {
   background: var(--accent);
-  color: #fff;
+  color: light-dark(#fff, #101419);
 }
 
 :focus-visible {
@@ -259,6 +282,14 @@ li + li {
   border-right: 1px solid var(--line);
   background: linear-gradient(180deg, rgba(13, 16, 19, 0.92), rgba(7, 8, 10, 0.96));
   backdrop-filter: blur(14px);
+}
+
+.sidebar__top,
+.auth-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .brand {
@@ -764,6 +795,16 @@ li + li {
   color: var(--text);
 }
 
+.theme-toggle {
+  flex: none;
+}
+
+.theme-toggle[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--accent-glow);
+}
+
 /* ============================ chips ============================ */
 .chip {
   display: inline-flex;
@@ -824,7 +865,10 @@ li + li {
   color: var(--grey-3);
 }
 
+input:not([type]),
 input[type="text"],
+input[type="email"],
+input[type="password"],
 input[type="number"],
 input[type="search"],
 input[type="date"],
