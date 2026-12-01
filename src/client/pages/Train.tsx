@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PATHWAYS, exerciseById } from '../../shared/catalog'
-import { EASY_WALK_ID, prescribedItem } from '../../shared/program'
+import { exerciseById } from '../../shared/catalog'
+import { completedPrescription } from '../../shared/journey'
+import { EASY_WALK_ID, PROGRAM, prescribedItem } from '../../shared/program'
 import type {
   Bootstrap,
   PlanDay,
@@ -11,6 +12,7 @@ import type {
   WorkoutSession,
 } from '../../shared/types'
 import { Icon } from '../components/icons'
+import { JourneyWorkout } from '../components/Journey'
 import { PoseGlyph } from '../components/PoseGlyph'
 import {
   Button,
@@ -91,12 +93,12 @@ function effectiveItems(day: PlanDay, skills: SkillView[]): EffectiveItem[] {
 type FinishReport = {
   summary: SessionSummary
   dayName: string
-  levelUp: { from: string; to: string } | null
+  journey: WorkoutSession['journey']
 }
 
 function SummaryScreen({ report, data }: { report: FinishReport; data: Bootstrap }) {
   const { navigate, refresh, setError } = useApp()
-  const { summary, dayName, levelUp } = report
+  const { summary, dayName, journey } = report
   const today = localTodayKey()
   const existing = data.journal.find((entry) => entry.entryDate === today)
   const [checkInOpen, setCheckInOpen] = useState(true)
@@ -129,15 +131,11 @@ function SummaryScreen({ report, data }: { report: FinishReport; data: Bootstrap
   return (
     <div className="summary-screen">
       <div className="summary-hero">
-        <span className="eyebrow">System notification</span>
-        <h1>Session complete</h1>
+        <h1>Workout saved</h1>
         <p>{dayName}</p>
-        <span className="summary-xp">+{summary.xpEarned} XP</span>
-        {levelUp && (
-          <p className="summary-levelup">
-            <Icon name="spark" size={16} /> Level up — rank {levelUp.from} → {levelUp.to}
-          </p>
-        )}
+        {journey && <p>{journey.counted
+          ? data.journey.nextDay ? `Day ${data.journey.nextDay.index} is next.` : 'You completed all 28 programme workouts.'
+          : journey.kind === 'programme' ? 'This workout counts towards weekly activity. Repeat this programme day when you’re ready.' : 'This workout counts towards weekly activity.'}</p>}
       </div>
 
       <div className="summary-grid">
@@ -150,49 +148,6 @@ function SummaryScreen({ report, data }: { report: FinishReport; data: Bootstrap
           value={formatDuration(summary.walkSeconds || summary.totalHoldSeconds)}
           icon="target"
         />
-        <Stat label="New records" value={summary.personalRecords.length} icon="trophy" accent />
-      </div>
-
-      <div className="summary-cols">
-        <Panel eyebrow="Measured" title="Personal records">
-          {summary.personalRecords.length ? (
-            <ul className="record-list">
-              {summary.personalRecords.map((record) => (
-                <li key={`${record.exerciseId}-${record.label}`}>
-                  <span className="record-list__icon">
-                    <Icon name="trophy" size={14} />
-                  </span>
-                  <div>
-                    <strong>{record.label}</strong>
-                    <span className="muted">{exerciseById(record.exerciseId)?.name ?? record.exerciseId}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">No new records today. Consistent work still counts.</p>
-          )}
-        </Panel>
-        <Panel eyebrow="Unlocked" title="Achievements">
-          {summary.achievements.length ? (
-            <ul className="badge-list">
-              {summary.achievements.map((achievement) => (
-                <li key={achievement.id}>
-                  <span className="badge-medal">
-                    <Icon name="trophy" size={15} />
-                  </span>
-                  <div>
-                    <strong>{achievement.name}</strong>
-                    <span className="muted">{achievement.description}</span>
-                  </div>
-                  <span className="mono accent">+{achievement.xp}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">No new badges. They unlock on real, repeated performance.</p>
-          )}
-        </Panel>
       </div>
 
       <Panel eyebrow="Recovery" title="What happens next">
@@ -270,115 +225,11 @@ function SummaryScreen({ report, data }: { report: FinishReport; data: Bootstrap
 }
 
 export function TrainView({ data }: { data: Bootstrap }) {
-  const { navigate, refresh, setError } = useApp()
-  const [startingDay, setStartingDay] = useState<number | null>(null)
   const [report, setReport] = useState<FinishReport | null>(null)
-
   if (report) return <SummaryScreen report={report} data={data} />
-
   if (data.activeSession)
-    return <WorkoutMode session={data.activeSession} data={data} onComplete={setReport} />
-
-  async function startDay(dayIndex: number) {
-    if (startingDay) return
-    setStartingDay(dayIndex)
-    setError('')
-    try {
-      await api('/api/sessions', { json: { dayIndex } })
-      await refresh(true)
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not start the workout.')
-    } finally {
-      setStartingDay(null)
-    }
-  }
-
-  const todayIndex = data.dashboard.today.dayIndex
-
-  return (
-    <div className="stack">
-      <header className="page-head">
-        <div>
-          <span className="eyebrow">Training ground</span>
-          <h1>Choose today’s session</h1>
-          <p>
-            Start with Day 1. Give each move about a minute and a half, including rest, and keep the walk easy.
-            Repeat a day if you want more time before adding minutes or reps.
-          </p>
-        </div>
-      </header>
-
-      <div className="day-grid">
-        {data.plan.days.map((day) => {
-          const items = effectiveItems(day, data.skills).filter(
-            (item) => item.exerciseId !== 'full-body-warmup' && item.exerciseId !== EASY_WALK_ID,
-          )
-          const walkSeconds = day.items.find((item) => item.exerciseId === EASY_WALK_ID)?.hold ?? 0
-          return (
-            <article key={day.index} className={`day-card ${day.index === todayIndex ? 'is-today' : ''}`}>
-              <div className="day-card__head">
-                <span className="eyebrow">Day {day.index}</span>
-                {day.index === todayIndex && <Chip tone="accent">Today</Chip>}
-              </div>
-              <h2>{day.name.replace(`Day ${day.index} — `, '')}</h2>
-              <div className="day-card__focus">
-                {day.focus.map((pathway) => (
-                  <Chip key={pathway} tone="muted">
-                    {PATHWAYS[pathway].short}
-                  </Chip>
-                ))}
-              </div>
-              <ul className="day-card__items">
-                {items.slice(0, 5).map((item) => (
-                  <li key={item.exerciseId + item.name}>
-                    <span>{item.name}</span>
-                    <span className="mono muted">
-                      {item.sets} × {item.hold ? `${item.hold}s` : item.reps ?? '—'}
-                    </span>
-                  </li>
-                ))}
-                {items.length > 5 && (
-                  <li className="muted">
-                    <span>+ {items.length - 5} more</span>
-                  </li>
-                )}
-              </ul>
-              <div className="day-card__foot">
-                <span className="mono muted">
-                  ~{day.exerciseMinutes} min exercise · {formatDuration(walkSeconds)} walk
-                </span>
-                <Button
-                  variant={day.index === todayIndex ? 'primary' : 'outline'}
-                  size="sm"
-                  icon="play"
-                  loading={startingDay === day.index}
-                  onClick={() => void startDay(day.index)}
-                >
-                  Start
-                </Button>
-              </div>
-            </article>
-          )
-        })}
-      </div>
-
-      <Panel eyebrow="Recovery" title="Rest days are scheduled, not earned">
-        <p className="muted max-copy">
-          Days 6 and 7 are recovery days by default. Walk, breathe, do gentle mobility and sleep.
-          Training through pain is never part of this programme. You can change the weekly schedule
-          in Settings.
-        </p>
-        <div className="row">
-          <Button variant="quiet" icon="calendar" onClick={() => navigate('/calendar')}>
-            Open calendar
-          </Button>
-          <Button variant="quiet" icon="book" onClick={() => navigate('/library')}>
-            Browse exercises
-          </Button>
-        </div>
-      </Panel>
-    </div>
-  )
+    return <WorkoutMode key={data.activeSession.id} session={data.activeSession} data={data} onComplete={setReport} />
+  return <div className="stack"><JourneyWorkout data={data} /></div>
 }
 
 function WorkoutMode({
@@ -391,13 +242,16 @@ function WorkoutMode({
   onComplete: (report: FinishReport) => void
 }) {
   const { refresh, navigate, setError } = useApp()
-  const day = data.plan.days.find((entry) => entry.index === session.dayIndex) ?? data.plan.days[0]!
-  const items = useMemo(() => effectiveItems(day, data.skills), [day, data.skills])
+  const day = session.journey?.day ?? PROGRAM.find((entry) => entry.index === session.dayIndex) ?? PROGRAM[0]!
+  const items = useMemo(() => session.journey
+    ? day.items.map((item): EffectiveItem => ({ ...item, name: exerciseById(item.exerciseId)?.name ?? item.exerciseId }))
+    : effectiveItems(day, data.skills), [day, data.skills, session.journey])
   const storageKey = `levelup:active:${session.id}`
 
   const [sets, setSets] = useState<SetLog[]>(session.sets ?? [])
   const [index, setIndex] = useState(() => {
-    const stored = Number(localStorage.getItem(storageKey))
+    const savedIndex = localStorage.getItem(storageKey)
+    const stored = savedIndex === null ? NaN : Number(savedIndex)
     if (Number.isInteger(stored) && stored >= 0 && stored < items.length) return stored
     const counts = new Map<string, number>()
     for (const set of session.sets ?? [])
@@ -413,12 +267,19 @@ function WorkoutMode({
   const [holdEndsAt, setHoldEndsAt] = useState<number | null>(null)
   const [holdComplete, setHoldComplete] = useState(false)
   const [draft, setDraft] = useState({ reps: 0, hold: 0, difficulty: 3, form: 4 })
-  const [finishForm, setFinishForm] = useState({ difficulty: 3, energy: 3, soreness: 3, notes: '' })
+  const [finishForm, setFinishForm] = useState({
+    difficulty: 3,
+    energy: data.journey.todayCheckIn?.energy ?? 3,
+    soreness: data.journey.todayCheckIn?.soreness ?? 1,
+    notes: '',
+  })
   const topRef = useRef<HTMLDivElement>(null)
 
   const item = items[Math.min(index, items.length - 1)]!
   const exercise = exerciseById(overrideId ?? item.exerciseId) ?? exerciseById(item.exerciseId)!
   const logged = sets.filter((set) => set.exerciseId === (overrideId ?? item.exerciseId))
+  const nextSetIndex = Array.from({ length: item.sets }, (_, index) => index + 1)
+    .find((setIndex) => !logged.some((set) => set.setIndex === setIndex))
   const totalSets = items.reduce((total, entry) => total + entry.sets, 0)
   const completedSets = sets.length
   const elapsed = Math.max(0, Math.floor((now - session.startedAt) / 1000))
@@ -426,7 +287,7 @@ function WorkoutMode({
   const holdRemaining = holdEndsAt ? Math.max(0, Math.ceil((holdEndsAt - now) / 1000)) : 0
   const holdTarget = item.hold ?? exercise.suggestedHold ?? 0
   const isWalk = exercise.id === EASY_WALK_ID
-  const isTimedActivity = isWalk || exercise.category === 'warmup'
+  const isTimedActivity = exercise.category === 'cardio' || exercise.category === 'warmup'
   const repTarget = item.reps ?? 0
 
   useEffect(() => {
@@ -473,12 +334,13 @@ function WorkoutMode({
     setModal('log')
   }
 
-  function startRest(seconds = holdTarget ? 45 : 60) {
+  function startRest(seconds = session.journey && session.journey.kind !== 'skill' ? 25 : holdTarget ? 45 : 60) {
     primeTimerCue()
     setRestEndsAt(Date.now() + seconds * 1000)
   }
 
   async function saveSet() {
+    if (nextSetIndex === undefined) return
     if (draft.reps <= 0 && draft.hold <= 0) {
       setError('Log a repetition count or a hold time.')
       return
@@ -489,7 +351,7 @@ function WorkoutMode({
       const response = await api<{ set: SetLog }>(`/api/sessions/${session.id}/sets`, {
         json: {
           exerciseId: exercise.id,
-          setIndex: logged.length + 1,
+          setIndex: nextSetIndex,
           reps: draft.reps,
           holdSeconds: draft.hold,
           difficulty: draft.difficulty,
@@ -543,7 +405,7 @@ function WorkoutMode({
     try {
       const response = await api<{
         summary: SessionSummary
-        levelUp: { from: { level: number; rank: string }; to: { level: number; rank: string } } | null
+        session: WorkoutSession
       }>(withUserTime(`/api/sessions/${session.id}/complete`), { json: finishForm })
       localStorage.removeItem(storageKey)
       setModal(null)
@@ -551,9 +413,7 @@ function WorkoutMode({
       onComplete({
         summary: response.summary,
         dayName: day.name,
-        levelUp: response.levelUp
-          ? { from: `${response.levelUp.from.rank} · ${response.levelUp.from.level}`, to: `${response.levelUp.to.rank} · ${response.levelUp.to.level}` }
-          : null,
+        journey: response.session.journey,
       })
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Could not finish the workout.')
@@ -641,12 +501,13 @@ function WorkoutMode({
         </div>
 
         {item.note && <p className="workout__note">{item.note}</p>}
+        {item.eachSide && <p className="workout__note">Do both sides before logging the reps or time for one side.</p>}
 
         <div className="set-tracker">
           {Array.from({ length: item.sets }).map((_, setNumber) => {
             const record = logged.find((set) => set.setIndex === setNumber + 1)
             return (
-              <div key={setNumber} className={`set-pill ${record ? 'is-done' : ''} ${logged.length === setNumber ? 'is-current' : ''}`}>
+              <div key={setNumber} className={`set-pill ${record ? 'is-done' : ''} ${nextSetIndex === setNumber + 1 ? 'is-current' : ''}`}>
                 <span className="set-pill__number">Set {setNumber + 1}</span>
                 {record ? (
                   <>
@@ -663,7 +524,7 @@ function WorkoutMode({
                     </button>
                   </>
                 ) : (
-                  <span className="muted">{logged.length === setNumber ? 'Next' : '—'}</span>
+                  <span className="muted">{nextSetIndex === setNumber + 1 ? 'Next' : '—'}</span>
                 )}
               </div>
             )
@@ -674,7 +535,7 @@ function WorkoutMode({
           <div className={`hold-timer ${holdEndsAt ? 'is-running' : ''}`}>
             <div className="hold-timer__dial">
               <span className="mono">{holdEndsAt ? formatClock(holdRemaining) : holdComplete ? 'Done' : formatClock(holdTarget)}</span>
-              <small>{isWalk ? 'walk timer' : isTimedActivity ? 'warm-up timer' : 'hold timer'}</small>
+              <small>{isWalk ? 'walk timer' : isTimedActivity ? 'activity timer' : 'hold timer'}</small>
             </div>
             {holdEndsAt ? (
               <Button
@@ -854,11 +715,10 @@ function WorkoutMode({
 
       <Modal open={modal === 'modify'} onClose={() => setModal(null)} title="Modify this exercise" eyebrow="Adjust, never force">
         <p className="muted">
-          Changing the variation here only applies to this session. Use Pathways to change your
-          long-term progression.
+          {session.journey ? 'Use fewer reps or a shorter hold if you need to. Your skill variations are managed in Pathways.' : 'Changing the variation here only applies to this session. Use Pathways to change your long-term progression.'}
         </p>
         <div className="modify-options">
-          {exercise.easierId && (
+          {!session.journey && exercise.easierId && (
             <button
               className="modify-option"
               onClick={() => {
@@ -871,7 +731,7 @@ function WorkoutMode({
               <span className="muted">{exerciseById(exercise.easierId)?.startingPosition}</span>
             </button>
           )}
-          {exercise.harderId && (
+          {!session.journey && exercise.harderId && (
             <button
               className="modify-option"
               onClick={() => {
@@ -884,7 +744,7 @@ function WorkoutMode({
               <span className="muted">{exerciseById(exercise.harderId)?.startingPosition}</span>
             </button>
           )}
-          {!exercise.easierId && !exercise.harderId && (
+          {!session.journey && !exercise.easierId && !exercise.harderId && (
             <p className="muted">No listed variations. Reduce the reps or hold time instead.</p>
           )}
         </div>
@@ -893,7 +753,7 @@ function WorkoutMode({
             variant="outline"
             onClick={() => {
               setDraft({
-                reps: Math.max(1, Math.round(repTarget / 2)),
+                reps: repTarget ? Math.max(1, Math.round(repTarget / 2)) : 0,
                 hold: holdTarget ? Math.round(holdTarget / 2) : 0,
                 difficulty: 3,
                 form: 4,
@@ -939,8 +799,11 @@ function WorkoutMode({
         <p className="muted">
           {completedSets === 0
             ? 'No sets logged yet. Log at least one set to finish, or exit and cancel the session.'
-            : `${completedSets} of ${totalSets} sets logged. Saving now ends the session and awards XP for the work you actually did.`}
+            : `${completedSets} of ${totalSets} sets logged. Saving now ends the session.`}
         </p>
+        {completedSets > 0 && session.journey?.kind === 'programme' && !completedPrescription(day, sets) && (
+          <Notice tone="info">You can save this workout for weekly activity. Complete every planned set to advance the programme.</Notice>
+        )}
         <Rating label="Session difficulty" value={finishForm.difficulty} onChange={(value) => setFinishForm({ ...finishForm, difficulty: value })} low="Easy" high="Maximal" />
         <Rating label="Energy" value={finishForm.energy} onChange={(value) => setFinishForm({ ...finishForm, energy: value })} low="Empty" high="Fresh" />
         <Rating label="Soreness" value={finishForm.soreness} onChange={(value) => setFinishForm({ ...finishForm, soreness: value })} low="None" high="High" />
@@ -958,7 +821,7 @@ function WorkoutMode({
       <Confirm
         open={modal === 'cancel'}
         title="Cancel this workout?"
-        message="Logged sets are discarded from the session and no XP is awarded. This cannot be undone. Recovery days are never forced — cancelling is allowed."
+        message="Cancelling removes this workout from your active session. You can start the same programme day again."
         confirmLabel="Cancel workout"
         onConfirm={() => void cancelWorkout()}
         onClose={() => setModal(null)}

@@ -12,7 +12,7 @@ import {
   exerciseById,
   pathwayVariationCount,
 } from '../shared/catalog.js'
-import { EASY_WALK_ID, PROGRAM } from '../shared/program.js'
+import { EASY_WALK_ID } from '../shared/program.js'
 import {
   defaultTargetsFor,
   evaluateProgression,
@@ -24,6 +24,8 @@ import type {
   Analytics,
   Dashboard,
   FitnessStats,
+  JourneyCalendarDay,
+  JourneyState,
   MilestoneView,
   Pathway,
   PathwayProgress,
@@ -79,6 +81,9 @@ export type UserContext = {
   claimedChallenges: Set<string>
   journal: JournalRow[]
   measurements: MeasurementRow[]
+  journeyCompleted: number
+  recoveryDays: Set<string>
+  lastDiscomfortAt: number
 }
 
 export type SetLike = {
@@ -108,7 +113,7 @@ export function weekdayOfKey(key: string): number {
   return weekday === 0 ? 7 : weekday
 }
 
-function shiftKey(key: string, deltaDays: number): string {
+export function shiftKey(key: string, deltaDays: number): string {
   const [year, month, day] = key.split('-').map(Number)
   const date = new Date(Date.UTC(year!, month! - 1, day!))
   date.setUTCDate(date.getUTCDate() + deltaDays)
@@ -141,8 +146,9 @@ export async function loadContext(
     db.prepare('SELECT * FROM skill_states WHERE owner_sub = ?').bind(sub),
     db
       .prepare(
-        `SELECT s.*, (SELECT COUNT(*) FROM set_logs l WHERE l.session_id = s.id) AS set_count
-         FROM sessions s WHERE s.owner_sub = ? AND s.status IN ('completed', 'active')
+        `SELECT s.*, j.kind AS journey_kind, j.workout_json AS journey_workout_json, j.counted AS journey_counted
+         FROM sessions s LEFT JOIN journey_sessions j ON j.session_id = s.id AND j.owner_sub = s.owner_sub
+         WHERE s.owner_sub = ? AND s.status IN ('completed', 'active')
          ORDER BY s.started_at DESC LIMIT 400`,
       )
       .bind(sub),
@@ -173,6 +179,9 @@ export async function loadContext(
     db
       .prepare('SELECT * FROM measurements WHERE owner_sub = ? ORDER BY measured_at DESC LIMIT 60')
       .bind(sub),
+    db.prepare('SELECT COUNT(*) AS count FROM journey_sessions WHERE owner_sub = ? AND counted = 1').bind(sub),
+    db.prepare('SELECT day_key FROM journey_recovery_days WHERE owner_sub = ?').bind(sub),
+    db.prepare("SELECT MAX(created_at) AS latest FROM progression_events WHERE owner_sub = ? AND action = 'discomfort'").bind(sub),
   ])) as unknown as BatchResult[]
 
   const rows = <T,>(index: number): T[] => (batch[index]?.results ?? []) as T[]
@@ -231,15 +240,18 @@ export async function loadContext(
     claimedChallenges: new Set(claimedRows.map((row) => row.ref)),
     journal: journalRows,
     measurements: measurementRows,
+    journeyCompleted: Number(rows<{ count: number }>(11)[0]?.count ?? 0),
+    recoveryDays: new Set(rows<{ day_key: string }>(12).map((row) => row.day_key)),
+    lastDiscomfortAt: Number(rows<{ latest: number | null }>(13)[0]?.latest ?? 0),
   }
 }
 
-/** Training streak: rest days are neutral, a missed scheduled day breaks the chain. */
+/** Legacy streaks remain available for achievements tied to the former schedule. */
 export function computeStreaks(
   ctx: UserContext,
 ): { current: number; best: number } {
   const trained = new Set(
-    ctx.sessions.map((session) => localKey(session.startedAt, ctx.tzOffset)),
+    ctx.sessions.filter((session) => !session.journey).map((session) => localKey(session.startedAt, ctx.tzOffset)),
   )
   const scheduledRest = (key: string) => (ctx.schedule[String(weekdayOfKey(key))] ?? 0) === 0
 
@@ -279,13 +291,15 @@ export function computeStreaks(
 function weekMetrics(ctx: UserContext): WeekMetrics {
   const weekStart = startOfWeekKey(ctx.todayKey)
   const keys = new Set<string>()
-  for (const session of ctx.sessions)
-    if (localKey(session.startedAt, ctx.tzOffset) >= weekStart) keys.add(session.id)
+  for (const session of ctx.sessions) {
+    const date = workoutDate(session, ctx.tzOffset)
+    if (date >= weekStart && date <= ctx.todayKey) keys.add(session.id)
+  }
   const weekSessions = ctx.sessions.filter((session) =>
     keys.has(session.id),
   )
   const activeDays = new Set(
-    weekSessions.map((session) => localKey(session.startedAt, ctx.tzOffset)),
+    weekSessions.map((session) => workoutDate(session, ctx.tzOffset)),
   )
   const weekSets = ctx.recentSets.filter((set) => keys.has(set.sessionId))
   const holdSets = weekSets.filter((set) => set.exerciseId !== EASY_WALK_ID)
@@ -386,7 +400,7 @@ function buildStats(ctx: UserContext, pathways: PathwayProgress[]): FitnessStats
 
   const byWeek = new Map<string, Set<string>>()
   for (const session of ctx.sessions) {
-    const key = localKey(session.startedAt, ctx.tzOffset)
+    const key = workoutDate(session, ctx.tzOffset)
     const week = startOfWeekKey(key)
     const set = byWeek.get(week) ?? new Set<string>()
     set.add(key)
@@ -575,29 +589,22 @@ function upcomingMilestones(ctx: UserContext, stats: FitnessStats): MilestoneVie
     .sort((a, b) => b.progress / b.target - a.progress / a.target)
 }
 
-export function trainingDayForToday(ctx: UserContext) {
-  const weekday = weekdayOfKey(ctx.todayKey)
-  const dayIndex = ctx.schedule[String(weekday)] ?? 0
-  return dayIndex
-    ? PROGRAM.find((day) => day.index === dayIndex) ?? null
-    : null
-}
-
-export function buildDashboard(ctx: UserContext): Dashboard {
+export function buildDashboard(ctx: UserContext, journey: JourneyState): Dashboard {
   const level = levelForXp(ctx.xp)
   const weaknesses = pathwayProgress(ctx)
   const stats = buildStats(ctx, weaknesses)
   const streaks = computeStreaks(ctx)
-  const today = trainingDayForToday(ctx)
+  const today = journey.nextDay
   const completedToday = ctx.sessions.some(
-    (session) => localKey(session.startedAt, ctx.tzOffset) === ctx.todayKey,
+    (session) => workoutDate(session, ctx.tzOffset) === ctx.todayKey,
   )
   const weekStart = startOfWeekKey(ctx.todayKey)
-  const weekSessions = ctx.sessions.filter(
-    (session) => localKey(session.startedAt, ctx.tzOffset) >= weekStart,
-  )
+  const weekSessions = ctx.sessions.filter((session) => {
+    const date = workoutDate(session, ctx.tzOffset)
+    return date >= weekStart && date <= ctx.todayKey
+  })
   const completedDays = new Set(
-    weekSessions.map((session) => localKey(session.startedAt, ctx.tzOffset)),
+    weekSessions.map((session) => workoutDate(session, ctx.tzOffset)),
   ).size
   const minutes = Math.round(
     weekSessions.reduce((total, session) => total + session.durationSeconds, 0) / 60,
@@ -623,9 +630,9 @@ export function buildDashboard(ctx: UserContext): Dashboard {
     },
     today: {
       dayIndex: today?.index ?? 0,
-      dayName: today?.name ?? 'Recovery day',
+      dayName: today?.name ?? 'Programme complete',
       focus: today?.focus ?? ['mobility'],
-      isRestDay: !today,
+      isRestDay: journey.recommendation.kind === 'recovery',
       activeSessionId: ctx.activeSession?.id ?? null,
       completedToday,
       exerciseMinutes: today?.exerciseMinutes ?? 0,
@@ -822,65 +829,42 @@ export function buildAnalytics(ctx: UserContext): Analytics {
   }
 }
 
-export type CalendarDay = {
-  date: string
-  weekday: number
-  planDayIndex: number
-  planName: string | null
-  sessions: { id: string; dayIndex: number; dayName: string; durationSeconds: number; xp: number }[]
-  status: 'completed' | 'planned' | 'rest' | 'missed' | 'active'
-  rescheduled: boolean
+export function workoutDate(session: WorkoutSession, tzOffset: number): string {
+  return localKey(session.completedAt ?? session.startedAt, tzOffset)
 }
 
 export function buildCalendar(
   ctx: UserContext,
   monthKey: string,
-): { days: CalendarDay[]; month: string } {
+): { days: JourneyCalendarDay[]; month: string } {
   const [year, month] = monthKey.split('-').map(Number)
   const daysInMonth = new Date(Date.UTC(year!, month!, 0)).getUTCDate()
-  const days: CalendarDay[] = []
+  const days: JourneyCalendarDay[] = []
   for (let day = 1; day <= daysInMonth; day += 1) {
     const date = `${monthKey}-${pad(day)}`
     const weekday = weekdayOfKey(date)
-    const planDayIndex = ctx.schedule[String(weekday)] ?? 0
-    const planDay = planDayIndex
-      ? PROGRAM.find((entry) => entry.index === planDayIndex) ?? null
-      : null
     const sessions = ctx.sessions
       .concat(ctx.activeSession ? [ctx.activeSession] : [])
-      .filter((session) => localKey(session.startedAt, ctx.tzOffset) === date)
+      .filter((session) => workoutDate(session, ctx.tzOffset) === date)
       .map((session) => ({
         id: session.id,
-        dayIndex: session.dayIndex,
         dayName: session.dayName,
         durationSeconds: session.durationSeconds,
-        xp: session.xpAwarded,
+        programmeDay: session.journey?.counted ? session.journey.day.index : null,
       }))
     const hasActive = sessions.some(
       (session) => session.id === ctx.activeSession?.id,
     )
     const completed = sessions.some((session) => session.id !== ctx.activeSession?.id)
-    const rescheduled = sessions.some(
-      (session) => planDayIndex !== 0 && session.dayIndex !== planDayIndex,
-    )
     days.push({
       date,
       weekday,
-      planDayIndex,
-      planName: planDay?.name ?? null,
       sessions,
       status: hasActive && !completed
         ? 'active'
         : completed
           ? 'completed'
-          : date < ctx.todayKey
-            ? planDayIndex
-              ? 'missed'
-              : 'rest'
-            : planDayIndex
-              ? 'planned'
-              : 'rest',
-      rescheduled,
+          : ctx.recoveryDays.has(date) ? 'rest' : 'open',
     })
   }
   return { days, month: monthKey }

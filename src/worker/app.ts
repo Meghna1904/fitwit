@@ -3,6 +3,8 @@ import type { FreebuffUser } from '@freebuff/auth'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { EASY_WALK_ID, PROGRAM } from '../shared/program.js'
+import { JOURNEY_DAYS, MINIMUM_WORKOUT, completedPrescription } from '../shared/journey.js'
+import { buildJourney } from './journey.js'
 import { SKILLS, exerciseById } from '../shared/catalog.js'
 import { levelForXp, sessionXp } from '../shared/xp.js'
 import { defaultTargetsFor } from '../shared/progression.js'
@@ -20,6 +22,7 @@ import {
   mapSession,
   mapSet,
   parseSchedule,
+  type SessionRow,
 } from './db.js'
 import {
   buildAnalytics,
@@ -27,6 +30,7 @@ import {
   buildDashboard,
   journalViews,
   loadContext,
+  localKey,
   measurementViews,
   recoveryAdvice,
   settleAchievements,
@@ -40,6 +44,22 @@ type AppContext = {
   Variables: { user: FreebuffUser; db: Database }
 }
 type Authenticate = (request: Request, env: Env) => Promise<FreebuffUser | null>
+
+const sessionWithJourney = `SELECT s.*, j.kind AS journey_kind, j.workout_json AS journey_workout_json,
+  j.counted AS journey_counted, j.log_version AS journey_log_version FROM sessions s
+  LEFT JOIN journey_sessions j ON j.session_id = s.id AND j.owner_sub = s.owner_sub`
+
+function lockWorkoutWrites(db: Database, sub: string) {
+  // This row is created during authentication. Lock it before checking mutable workout state.
+  return db.prepare('UPDATE settings SET updated_at = updated_at WHERE owner_sub = ?').bind(sub)
+}
+
+function updateWorkoutLogVersion(db: Database, sessionId: string, sub: string) {
+  return db.prepare(`UPDATE journey_sessions SET log_version = log_version + 1
+    WHERE session_id = ? AND owner_sub = ?
+    AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active')`)
+    .bind(sessionId, sub, sessionId, sub)
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -137,7 +157,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       for (const achievement of settled.newAchievements)
         if (achievement.unlockedAt) ctx.unlocked.set(achievement.id, achievement.unlockedAt)
     }
-    const dashboard = buildDashboard(ctx)
+    const journey = buildJourney(ctx)
+    const dashboard = buildDashboard(ctx, journey)
     let activeSession: WorkoutSession | null = null
     if (ctx.activeSession) {
       const rows = await db
@@ -151,7 +172,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return {
       dashboard,
       plan: {
-        days: PROGRAM,
+        days: JOURNEY_DAYS,
         schedule: ctx.schedule,
         weeklyGoal: ctx.weeklyGoal,
       },
@@ -159,6 +180,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       activeSession,
       journal: journalViews(ctx),
       measurements: measurementViews(ctx),
+      journey,
     }
   }
 
@@ -226,57 +248,95 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.post('/api/sessions', async (c) => {
     const body: unknown = await c.req.json().catch(() => null)
     if (!isRecord(body))
-      return c.json({ error: 'Choose a training day.' }, 400)
-    const dayIndex = int(body.dayIndex, 1, 5)
-    if (!dayIndex) return c.json({ error: 'Choose a training day.' }, 400)
-    const day = PROGRAM.find((entry) => entry.index === dayIndex)
-    if (!day) return c.json({ error: 'Training day not found.' }, 400)
+      return c.json({ error: 'Choose a workout.' }, 400)
+    const kind = body.kind
+    if (kind !== undefined && kind !== 'programme' && kind !== 'minimum' && kind !== 'skill')
+      return c.json({ error: 'Choose a workout.' }, 400)
     const db = c.get('db')
     const sub = c.get('user').sub
-
-    const existing = await db
-      .prepare(
-        "SELECT * FROM sessions WHERE owner_sub = ? AND status = 'active' ORDER BY started_at DESC LIMIT 1",
-      )
-      .bind(sub)
-      .first<Parameters<typeof mapSession>[0]>()
-    if (existing) {
-      const rows = await db
-        .prepare(
-          'SELECT id, session_id, exercise_id, set_index, reps, hold_seconds, difficulty, form, created_at FROM set_logs WHERE session_id = ? AND owner_sub = ?',
-        )
-        .bind(existing.id, sub)
-        .all<Parameters<typeof mapSet>[0]>()
-      return c.json({
-        session: { ...mapSession(existing), sets: rows.results.map(mapSet) },
-        resumed: true,
-      })
+    const findActive = () => db.prepare(
+      `${sessionWithJourney} WHERE s.owner_sub = ? AND s.status = 'active' ORDER BY s.started_at DESC LIMIT 1`,
+    ).bind(sub).first<SessionRow>()
+    async function resume(existing: SessionRow) {
+      const rows = await db.prepare('SELECT * FROM set_logs WHERE session_id = ? AND owner_sub = ?')
+        .bind(existing.id, sub).all<Parameters<typeof mapSet>[0]>()
+      return c.json({ session: { ...mapSession(existing), sets: rows.results.map(mapSet) }, resumed: true })
     }
 
+    const existing = await findActive()
+    if (existing) return resume(existing)
+
     const now = Date.now()
+    const { tzOffset } = clientDate(c)
+    const today = localKey(now, tzOffset)
+    const dayStart = Date.parse(`${today}T00:00:00Z`) + tzOffset * 60_000
+    const dayEnd = dayStart + 86_400_000
+    // The legacy request body remains supported for older clients and does not earn journey credit.
+    let day = PROGRAM.find((entry) => entry.index === body.dayIndex)
+    if (kind) {
+      const context = await loadContext(db, sub, now, tzOffset, today)
+      const journey = buildJourney(context)
+      if (journey.workedOutToday) return c.json({ error: 'You’ve already trained today. Your next workout will be ready tomorrow.' }, 409)
+      if (journey.recommendation.kind === 'recovery' && body.overrideRecovery !== true)
+        return c.json({ error: 'Today is recommended for recovery. Choose to train anyway to continue.' }, 409)
+      if (kind === 'programme' && (!journey.nextDay || journey.nextDay.index !== body.dayIndex))
+        return c.json({ error: 'Your next programme day has changed. Refresh to see your progress.' }, 409)
+      if (kind === 'skill') {
+        const skill = SKILLS.find((entry) => entry.id === body.skillId)
+        const state = context.states.find((entry) => entry.skillId === skill?.id)
+        const exercise = state && exerciseById(state.currentExerciseId)
+        if (!skill || !state || !exercise) return c.json({ error: 'Skill not found.' }, 404)
+        day = {
+          index: 0,
+          name: `Skill practice — ${exercise.name}`,
+          focus: [skill.pathway],
+          warmupMinutes: 2,
+          exerciseMinutes: Math.max(3, Math.ceil(2 + state.targetSets * ((state.targetHold ?? 30) + 30) / 60)),
+          items: [
+            { exerciseId: 'full-body-warmup', sets: 1, hold: 120 },
+            { exerciseId: exercise.id, sets: state.targetSets, reps: state.targetReps ?? undefined, hold: state.targetHold ?? undefined },
+          ],
+        }
+      } else {
+        day = kind === 'minimum' ? MINIMUM_WORKOUT : journey.nextDay ?? undefined
+      }
+    }
+    if (!day) return c.json({ error: 'Workout day not found.' }, 400)
+
     const id = crypto.randomUUID()
-    await db
-      .prepare(
-        'INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      )
-      .bind(id, sub, dayIndex, day.name, 'active', now, now)
-      .run()
-    return c.json(
-      {
-        session: {
-          id,
-          dayIndex,
-          dayName: day.name,
-          status: 'active',
-          startedAt: now,
-          completedAt: null,
-          durationSeconds: 0,
-          xpAwarded: 0,
-          sets: [],
-        },
-      },
-      201,
-    )
+    const insert = db.prepare(
+      `INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, created_at)
+       SELECT ?, ?, ?, ?, 'active', ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE owner_sub = ? AND status = 'active')
+       AND (? = 0 OR NOT EXISTS (
+         SELECT 1 FROM sessions s JOIN journey_sessions j ON j.session_id = s.id
+         WHERE s.owner_sub = ? AND s.status = 'completed' AND s.completed_at >= ? AND s.completed_at < ?
+       ))
+       AND (? <> 'programme' OR ? = (
+         SELECT COUNT(*) + 1 FROM journey_sessions WHERE owner_sub = ? AND counted = 1
+       )) RETURNING *`,
+    ).bind(id, sub, day.index, day.name, now, now, sub, kind ? 1 : 0, sub, dayStart, dayEnd, kind ?? 'legacy', day.index, sub)
+    const statements = [lockWorkoutWrites(db, sub), insert]
+    if (kind) statements.push(db.prepare(
+      `INSERT INTO journey_sessions (session_id, owner_sub, kind, programme_day, workout_json)
+       SELECT id, owner_sub, ?, ?, ? FROM sessions WHERE id = ? AND owner_sub = ?`,
+    ).bind(kind, kind === 'programme' ? day.index : null, JSON.stringify(day), id, sub))
+    const [, created] = await db.batch(statements)
+    const row = created?.results[0] as SessionRow | undefined
+    if (!row) {
+      const active = await findActive()
+      if (active) return resume(active)
+      return c.json({ error: 'Your workout status has changed. Refresh to see your progress.' }, 409)
+    }
+    return c.json({ session: { ...mapSession({ ...row, journey_kind: kind, journey_workout_json: kind ? JSON.stringify(day) : null }), sets: [] } }, 201)
+  })
+
+  app.post('/api/journey/recovery', async (c) => {
+    const { tzOffset } = clientDate(c)
+    const today = localKey(Date.now(), tzOffset)
+    await c.get('db').prepare('INSERT INTO journey_recovery_days (owner_sub, day_key) VALUES (?, ?) ON CONFLICT DO NOTHING')
+      .bind(c.get('user').sub, today).run()
+    return c.json({ ok: true })
   })
 
   app.post('/api/sessions/:id/sets', async (c) => {
@@ -284,7 +344,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const sub = c.get('user').sub
     const sessionId = c.req.param('id')
     const session = await db
-      .prepare('SELECT * FROM sessions WHERE id = ? AND owner_sub = ?')
+      .prepare(`${sessionWithJourney} WHERE s.id = ? AND s.owner_sub = ?`)
       .bind(sessionId, sub)
       .first<Parameters<typeof mapSession>[0]>()
     if (!session) return c.json({ error: 'Workout session not found.' }, 404)
@@ -309,81 +369,74 @@ export function createApp(authenticate: Authenticate = currentUser) {
       return c.json({ error: 'Difficulty must be between 1 and 5.' }, 400)
     if (body.form !== undefined && body.form !== null && form === null)
       return c.json({ error: 'Form rating must be between 1 and 5.' }, 400)
+    const workout = mapSession(session).journey?.day
+    const item = workout?.items.find((entry) => entry.exerciseId === exerciseId)
+    if (workout && (!item || setIndex > item.sets || (item.hold ? holdSeconds === 0 : reps === 0)))
+      return c.json({ error: 'Log a set that matches an exercise in this workout.' }, 400)
 
     const id = crypto.randomUUID()
     const now = Date.now()
-    await db
-      .prepare(
+    const skill = SKILLS.find((entry) => entry.chain.includes(exercise.id))
+    const statements = [
+      lockWorkoutWrites(db, sub),
+      db.prepare(
         `INSERT INTO set_logs (id, owner_sub, session_id, exercise_id, set_index, reps, hold_seconds, difficulty, form, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active'
          ON CONFLICT (session_id, exercise_id, set_index)
          DO UPDATE SET reps = excluded.reps, hold_seconds = excluded.hold_seconds,
-           difficulty = excluded.difficulty, form = excluded.form, created_at = excluded.created_at`,
-      )
-      .bind(id, sub, sessionId, exercise.id, setIndex, reps, holdSeconds, difficulty, form, now)
-      .run()
-
-    const skill = SKILLS.find((entry) => entry.chain.includes(exercise.id))
+           difficulty = excluded.difficulty, form = excluded.form, created_at = excluded.created_at
+         RETURNING *`,
+      ).bind(id, sub, sessionId, exercise.id, setIndex, reps, holdSeconds, difficulty, form, now, sessionId, sub),
+      updateWorkoutLogVersion(db, sessionId, sub),
+    ]
     if (skill) {
-      await db
-        .prepare(
+      statements.push(db.prepare(
           `UPDATE skill_states
              SET best_reps = CASE WHEN best_reps >= ? THEN best_reps ELSE ? END,
                  best_hold = CASE WHEN best_hold >= ? THEN best_hold ELSE ? END,
                  difficulty_rating = ?, form_rating = ?, updated_at = ?
-           WHERE owner_sub = ? AND skill_id = ?`,
-        )
-        .bind(reps, reps, holdSeconds, holdSeconds, difficulty, form, now, sub, skill.id)
-        .run()
+           WHERE owner_sub = ? AND skill_id = ?
+           AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active')`,
+        ).bind(reps, reps, holdSeconds, holdSeconds, difficulty, form, now, sub, skill.id, sessionId, sub))
     }
-    return c.json(
-      {
-        set: {
-          id,
-          sessionId,
-          exerciseId: exercise.id,
-          setIndex,
-          reps,
-          holdSeconds,
-          difficulty,
-          form,
-          createdAt: now,
-        },
-        skillId: skill?.id ?? null,
-      },
-      201,
-    )
+    const [, saved] = await db.batch(statements)
+    const row = saved?.results[0] as Parameters<typeof mapSet>[0] | undefined
+    if (!row) return c.json({ error: 'This workout is no longer active.' }, 409)
+    return c.json({ set: mapSet(row), skillId: skill?.id ?? null }, 201)
   })
 
   app.delete('/api/sessions/:id/sets/:setId', async (c) => {
-    const removed = await c
-      .get('db')
-      .prepare(
-        'DELETE FROM set_logs WHERE id = ? AND session_id = ? AND owner_sub = ? RETURNING id',
-      )
-      .bind(c.req.param('setId'), c.req.param('id'), c.get('user').sub)
-      .first()
-    return removed ? c.json({ ok: true }) : c.json({ error: 'Set not found.' }, 404)
+    const db = c.get('db')
+    const sub = c.get('user').sub
+    const sessionId = c.req.param('id')
+    const [, removed] = await db.batch([
+      lockWorkoutWrites(db, sub),
+      db.prepare(`DELETE FROM set_logs WHERE id = ? AND session_id = ? AND owner_sub = ?
+        AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active') RETURNING id`)
+        .bind(c.req.param('setId'), sessionId, sub, sessionId, sub),
+      updateWorkoutLogVersion(db, sessionId, sub),
+    ])
+    return removed?.results.length ? c.json({ ok: true }) : c.json({ error: 'Active set not found.' }, 404)
   })
 
   app.post('/api/sessions/:id/complete', async (c) => {
     const db = c.get('db')
     const sub = c.get('user').sub
     const sessionId = c.req.param('id')
-    const row = await db
-      .prepare('SELECT * FROM sessions WHERE id = ? AND owner_sub = ?')
+    const findSession = () => db
+      .prepare(`${sessionWithJourney} WHERE s.id = ? AND s.owner_sub = ?`)
       .bind(sessionId, sub)
-      .first<Parameters<typeof mapSession>[0] & { summary_json: string | null }>()
+      .first<SessionRow>()
+    const row = await findSession()
+    const repeatCompletion = (completed: SessionRow) => c.json({
+      summary: JSON.parse(completed.summary_json!) as SessionSummary,
+      session: mapSession(completed),
+      alreadyCompleted: true,
+    })
     if (!row) return c.json({ error: 'Workout session not found.' }, 404)
     if (row.status === 'cancelled')
       return c.json({ error: 'This workout was cancelled.' }, 409)
-    if (row.status === 'completed' && row.summary_json) {
-      return c.json({
-        summary: JSON.parse(row.summary_json) as SessionSummary,
-        session: mapSession(row),
-        alreadyCompleted: true,
-      })
-    }
+    if (row.status === 'completed' && row.summary_json) return repeatCompletion(row)
 
     const body: unknown = await c.req.json().catch(() => ({}))
     const payload = isRecord(body) ? body : {}
@@ -488,15 +541,22 @@ export function createApp(authenticate: Authenticate = currentUser) {
       achievements: [],
     }
 
-    await db.batch([
+    const journey = mapSession(row).journey
+    const countsForJourney = journey?.kind === 'programme' && completedPrescription(journey.day, sets)
+    const logVersion = row.journey_log_version ?? 0
+    const currentLogVersion = 'COALESCE((SELECT log_version FROM journey_sessions WHERE session_id = ? AND owner_sub = ?), 0) = ?'
+    const [, credited, , completed] = await db.batch([
+      lockWorkoutWrites(db, sub),
+      db.prepare(`UPDATE journey_sessions SET counted = 1 WHERE session_id = ? AND owner_sub = ? AND ? = 1 AND log_version = ?
+        AND programme_day = (SELECT COUNT(*) + 1 FROM journey_sessions WHERE owner_sub = ? AND counted = 1)
+        AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active') RETURNING session_id`)
+        .bind(sessionId, sub, countsForJourney ? 1 : 0, logVersion, sub, sessionId, sub),
       db
         .prepare(
-          "UPDATE sessions SET status = 'completed', completed_at = ?, duration_seconds = ?, xp_awarded = ?, summary_json = ? WHERE id = ? AND owner_sub = ?",
-        )
-        .bind(now, durationSeconds, sessionXpAmount, JSON.stringify(summary), sessionId, sub),
-      db
-        .prepare(
-          'INSERT INTO xp_events (id, owner_sub, amount, reason, ref, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+          `INSERT INTO xp_events (id, owner_sub, amount, reason, ref, created_at)
+           SELECT ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active'
+           AND ${currentLogVersion}
+           ON CONFLICT DO NOTHING`,
         )
         .bind(
           crypto.randomUUID(),
@@ -505,8 +565,22 @@ export function createApp(authenticate: Authenticate = currentUser) {
           `Workout: ${row.day_name}`,
           `session:${sessionId}`,
           now,
+          sessionId,
+          sub,
+          sessionId,
+          sub,
+          logVersion,
         ),
+      db.prepare(`UPDATE sessions SET status = 'completed', completed_at = ?, duration_seconds = ?, xp_awarded = ?, summary_json = ?
+        WHERE id = ? AND owner_sub = ? AND status = 'active' AND ${currentLogVersion} RETURNING id`)
+        .bind(now, durationSeconds, sessionXpAmount, JSON.stringify(summary), sessionId, sub, sessionId, sub, logVersion),
     ])
+    if (!completed?.results.length) {
+      const latest = await findSession()
+      if (latest?.status === 'completed' && latest.summary_json) return repeatCompletion(latest)
+      if (latest?.status === 'active') return c.json({ error: 'The workout log changed. Refresh the workout before finishing.' }, 409)
+      return c.json({ error: 'This workout is no longer active.' }, 409)
+    }
 
     if (sessionDifficulty || energy || soreness || notes) {
       const { tzOffset, today } = clientDate(c)
@@ -573,20 +647,23 @@ export function createApp(authenticate: Authenticate = currentUser) {
         completed_at: now,
         duration_seconds: durationSeconds,
         xp_awarded: xpEarned,
+        journey_counted: credited?.results.length ? 1 : row.journey_counted,
       }),
       levelUp: after.level > before.level ? { from: before, to: after } : null,
     })
   })
 
   app.post('/api/sessions/:id/cancel', async (c) => {
-    const removed = await c
-      .get('db')
-      .prepare(
+    const db = c.get('db')
+    const sub = c.get('user').sub
+    const [, removed] = await db.batch([
+      lockWorkoutWrites(db, sub),
+      db.prepare(
         "UPDATE sessions SET status = 'cancelled', completed_at = ? WHERE id = ? AND owner_sub = ? AND status = 'active' RETURNING id",
       )
-      .bind(Date.now(), c.req.param('id'), c.get('user').sub)
-      .first()
-    return removed ? c.json({ ok: true }) : c.json({ error: 'Active workout not found.' }, 404)
+      .bind(Date.now(), c.req.param('id'), sub),
+    ])
+    return removed?.results.length ? c.json({ ok: true }) : c.json({ error: 'Active workout not found.' }, 404)
   })
 
   app.post('/api/skills/:id/progress', async (c) => {
@@ -886,7 +963,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.get('/api/export', async (c) => {
     const db = c.get('db')
     const sub = c.get('user').sub
-    const [profile, settings, sessions, sets, skills, progression, achievements, journal, measurements, xp] =
+    const [profile, settings, sessions, sets, skills, progression, achievements, journal, measurements, xp, journeySessions, recoveryDays] =
       await Promise.all([
         db.prepare('SELECT * FROM profiles WHERE owner_sub = ?').bind(sub).all(),
         db.prepare('SELECT * FROM settings WHERE owner_sub = ?').bind(sub).all(),
@@ -898,6 +975,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         db.prepare('SELECT * FROM journal WHERE owner_sub = ?').bind(sub).all(),
         db.prepare('SELECT * FROM measurements WHERE owner_sub = ?').bind(sub).all(),
         db.prepare('SELECT * FROM xp_events WHERE owner_sub = ? ORDER BY created_at').bind(sub).all(),
+        db.prepare('SELECT * FROM journey_sessions WHERE owner_sub = ?').bind(sub).all(),
+        db.prepare('SELECT day_key FROM journey_recovery_days WHERE owner_sub = ? ORDER BY day_key').bind(sub).all(),
       ])
           c.header('Content-Disposition', 'attachment; filename="solo-leveling-export.json"')
     return c.json({
@@ -912,6 +991,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       journal: journal.results,
       measurements: measurements.results,
       xp: xp.results,
+      journeySessions: journeySessions.results,
+      recoveryDays: recoveryDays.results,
     })
   })
 

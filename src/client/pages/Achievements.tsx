@@ -21,7 +21,7 @@ export function AchievementsView({ data }: { data: Bootstrap }) {
     { label: 'Badges', value: `${unlocked.length}/${ACHIEVEMENTS.length}`, icon: 'trophy' as const, accent: true },
     { label: 'Lifetime XP', value: dashboard.level.xp.toLocaleString(), icon: 'spark' as const },
     { label: 'Workouts', value: dashboard.totalWorkouts, icon: 'bolt' as const },
-    { label: 'Best streak', value: dashboard.bestStreak, icon: 'flame' as const },
+    { label: 'Active days this week', value: dashboard.week.completedDays, icon: 'calendar' as const },
   ]
 
   return (
@@ -31,8 +31,7 @@ export function AchievementsView({ data }: { data: Bootstrap }) {
           <span className="eyebrow">Progression system</span>
           <h1>Achievements</h1>
           <p>
-            Rewards track real, repeated effort. They never require excessive frequency — rest days
-            count towards consistency.
+            See the records, levels and achievements you’ve earned through training.
           </p>
         </div>
       </header>

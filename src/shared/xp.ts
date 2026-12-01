@@ -60,7 +60,7 @@ export const ACHIEVEMENTS: (AchievementDef & { test: (stats: FitnessStats) => bo
   {
     id: 'first-full-week',
     name: 'Full Week',
-    description: 'Train on all five scheduled days in one week.',
+    description: 'Train on five different days in one week.',
     category: 'consistency',
     xp: 100,
     test: (s) => s.fullWeek,
@@ -207,14 +207,6 @@ export type MilestoneDef = {
 
 export const MILESTONES: MilestoneDef[] = [
   {
-    id: 'streak-30',
-    name: 'Thirty-day consistency',
-    description: 'Show up, session after session, for a month.',
-    target: 30,
-    unit: 'days',
-    value: (s) => s.bestStreak,
-  },
-  {
     id: 'plank-60',
     name: 'Sixty-second plank',
     description: 'A minute of braced, breathing control.',
@@ -287,7 +279,7 @@ export const WEEKLY_CHALLENGES: WeeklyChallenge[] = [
   {
     id: 'five-days',
     name: 'Hold the split',
-    description: 'Complete all five scheduled training days this week.',
+    description: 'Complete five workouts this week.',
     metric: 'workouts',
     target: 5,
     unit: 'workouts',

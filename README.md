@@ -1,8 +1,7 @@
 # Fitweb
 
-A calm, beginner-friendly home training space. Short gentle sessions, five simple pathways, an
-honest progression engine, a recovery journal and a quiet bit of levelling up. Everything is
-bodyweight, needs no equipment beyond a wall, and starts at the easiest variation.
+A beginner-friendly home training space with a 28-workout journey, five skill pathways, a recovery
+journal, and optional practice. The programme uses bodyweight movements with a sturdy chair and a wall.
 
 This is a separate site from the original dark "Solo Leveling" build: it has its own name, palette
 and beginner programme, and it runs on its own ports (`5174` for the app, `8788` for the local API).
@@ -15,17 +14,24 @@ and beginner programme, and it runs on its own ports (`5174` for the app, `8788`
 Each starts at the first variation (wall push-ups, doorway-assisted squats, knee planks) and only
 suggests a step forward after three clean sessions.
 
-**The restart programme** pairs a short exercise block with an easy walk. Three full-body strength days include shallow supported squats, calf raises, and glute bridges. Two easier days focus on balance and mobility.
+**The beginner journey** alternates whole-body strength with lighter mobility and balance sessions.
+An easy walk is optional and separate from the workout.
 
-| Day | Focus | Exercise including warm-up and breaks | Easy walk |
-| --- | --- | --- | --- |
-| 1 | Gentle full body | About 10 min | 10 min |
-| 2 | Easy mobility | About 10 min | 10 min |
-| 3 | Knees and full body | About 11 min | 11 min |
-| 4 | Balance and mobility | About 11 min | 11 min |
-| 5 | Full body and steady steps | About 12 min | 12 min |
+| Workout days | Phase | Approximate duration |
+| --- | --- | --- |
+| 1–7 | Activation | 5–7 min |
+| 8–14 | Foundation | 8–10 min |
+| 15–21 | Strength | 12–15 min |
+| 22–28 | Endurance | 15–20 min |
 
-Start with Day 1 on the Training page. Repeat a day as often as you need. The default schedule leaves weekends open for recovery.
+Start with Day 1 on any date. The next day unlocks after saving every prescribed set in the current
+workout. You can reduce reps or hold times within a set. Partial workouts, the optional three-minute
+minimum workout, and skill practice count towards weekly activity. The programme stays at its current
+day until that day's prescribed session is complete.
+
+Fitweb recommends a recovery day after three consecutive active days and on weekends after three
+workouts in the current Monday-to-Sunday week. You can log recovery or choose to train anyway. An
+optional daily check-in and recent training ratings can suggest an easier workout or recovery.
 
 **Progression engine** — rule based and deliberately slow: a new variation is only *suggested* after
 three well-rated sessions that met every target across at least four days. Low form or high
@@ -36,9 +42,9 @@ repeat, choose an easier variation, report discomfort or edit the targets.
 pause, modify and skip. Every set saves immediately, and an interrupted workout resumes where it
 stopped.
 
-**Dashboard, calendar, journal, achievements** — today's gentle session, weekly consistency, streak,
-pathway progress, a weekly challenge, recovery check-ins and a private record of everything you have
-actually measured. Nothing is invented: no sessions means no progress.
+**Status, calendar, journal, achievements** — the next workout, four-phase programme progress, weekly
+consistency, actual workout and recovery dates, recovery check-ins, and separate records and rewards.
+The sign-in screen and navigation include a browser-persisted dark mode toggle.
 
 ---
 
@@ -93,6 +99,11 @@ achievements, journal, measurements) are scoped by `owner_sub`; every read and w
 authenticated subject. Every `/api/*` route except `/api/session` and `/api/health` requires
 authentication, mutations check the request origin, and responses are `private, no-store`. The whole
 account dataset can be exported as JSON from **Settings → Export all data**.
+
+Journey tracking adds `journey_sessions` and `journey_recovery_days` to the existing schema. Each new
+workout stores its prescription so it can resume after interruption. Programme credit is recorded
+atomically with completion, with one counted workout per account and programme day. Older workouts
+remain in history, and older sessions already in progress can still be finished.
 
 ---
 

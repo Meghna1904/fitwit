@@ -67,6 +67,31 @@ export type PlanDay = {
   items: PlanItem[]
 }
 
+export type JourneyWorkoutKind = 'programme' | 'minimum' | 'skill'
+
+export type JourneyDay = PlanDay & {
+  phase: 'Activation' | 'Foundation' | 'Strength' | 'Endurance'
+  emphasis: 'Strength' | 'Mobility'
+}
+
+export type JourneyState = {
+  completed: number
+  total: number
+  nextDay: JourneyDay | null
+  minimumMinutes: number
+  workedOutToday: boolean
+  recoveryLogged: boolean
+  recommendation: { kind: 'workout' | 'minimum' | 'recovery'; reason: string | null }
+  todayCheckIn: JournalEntry | null
+}
+
+export type JourneyCalendarDay = {
+  date: string
+  weekday: number
+  sessions: { id: string; dayName: string; durationSeconds: number; programmeDay: number | null }[]
+  status: 'completed' | 'rest' | 'open' | 'active'
+}
+
 export type Schedule = Record<string, number | 0> // weekday (1=Mon..7=Sun) -> plan day index, 0 = rest
 
 export type Profile = {
@@ -125,6 +150,7 @@ export type WorkoutSession = {
   xpAwarded: number
   dayLabel?: string
   sets?: SetLog[]
+  journey?: { kind: JourneyWorkoutKind; day: PlanDay; counted: boolean }
 }
 
 export type SessionSummary = {
@@ -322,4 +348,5 @@ export type Bootstrap = {
   activeSession: WorkoutSession | null
   journal: JournalEntry[]
   measurements: Measurement[]
+  journey: JourneyState
 }

@@ -1,12 +1,13 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { Miniflare } from 'miniflare'
 import { createApp } from '../src/worker/app'
 import { currentUser, type Env } from '../src/worker/auth'
 import { EASY_WALK_ID, PROGRAM, prescribedItem } from '../src/shared/program'
+import { JOURNEY_DAYS, MINIMUM_WORKOUT } from '../src/shared/journey'
 import { EXERCISES, SKILLS, exerciseById } from '../src/shared/catalog'
 import { evaluateProgression } from '../src/shared/progression'
 import { levelForXp, xpNeededForLevel } from '../src/shared/xp'
-import type { Bootstrap, Dashboard, SkillView } from '../src/shared/types'
+import type { Bootstrap, Dashboard, JourneyCalendarDay, PlanDay, SkillView, WorkoutSession } from '../src/shared/types'
 
 const runtime = new Miniflare({
   workers: [
@@ -98,6 +99,23 @@ describe('catalog and beginner programme integrity', () => {
     expect(prescribedItem('assisted-squat')).toMatchObject({ sets: 1, reps: 5 })
     expect(PROGRAM[2]!.items.find((item) => item.exerciseId === 'assisted-squat')).toMatchObject({ reps: 6 })
     expect(PROGRAM[4]!.items.find((item) => item.exerciseId === 'wall-pushup')).toMatchObject({ reps: 6 })
+  })
+
+  test('the 28-workout journey builds from five to twenty minutes and alternates focus', () => {
+    expect(JOURNEY_DAYS).toHaveLength(28)
+    expect(JOURNEY_DAYS[0]?.exerciseMinutes).toBe(5)
+    expect(JOURNEY_DAYS.at(-1)?.exerciseMinutes).toBe(20)
+    for (const [index, day] of JOURNEY_DAYS.entries()) {
+      expect(day.index).toBe(index + 1)
+      expect(day.emphasis).toBe(index % 2 === 0 ? 'Strength' : 'Mobility')
+      expect(day.phase).toBe((['Activation', 'Foundation', 'Strength', 'Endurance'] as const)[Math.floor(index / 7)]!)
+      expect(day.exerciseMinutes).toBeGreaterThanOrEqual(JOURNEY_DAYS[index - 1]?.exerciseMinutes ?? 5)
+      expect(new Set(day.items.map((item) => item.exerciseId)).size).toBe(day.items.length)
+      for (const item of day.items) {
+        expect(item.exerciseId).not.toMatch(/jump|burpee|deep-squat|easy-walk/)
+        expect(exerciseById(item.exerciseId)?.difficulty).toBeLessThanOrEqual(2)
+      }
+    }
   })
 
   test('every session keeps strength volume low and starts at the easiest variations', () => {
@@ -254,13 +272,11 @@ describe('authentication, authorisation and isolation', () => {
     const alice = await bootstrap('alice')
     expect(alice.dashboard.totalWorkouts).toBe(0)
     expect(alice.skills).toHaveLength(SKILLS.length)
-    expect(alice.plan.days).toHaveLength(5)
+    expect(alice.plan.days).toHaveLength(28)
     expect(alice.plan.schedule['6']).toBe(0)
     expect(alice.activeSession).toBeNull()
     expect(quiz(alice.skills, 'push').currentExercise.id).toBe('wall-pushup')
-    // Monday–Friday map to programme days 1–5 in the default schedule; weekends rest.
-    const weekdayOfToday = new Date(`${TODAY}T00:00:00Z`).getUTCDay() || 7
-    expect(alice.dashboard.today.dayIndex).toBe(weekdayOfToday <= 5 ? weekdayOfToday : 0)
+    expect(alice.dashboard.today.dayIndex).toBe(1)
 
     const started = await call('/api/sessions', 'alice', 'POST', { dayIndex: 1 })
     expect(started.status).toBe(201)
@@ -554,9 +570,7 @@ describe('progression, schedule and analytics', () => {
     expect(calendar.days).toHaveLength(new Date(Date.UTC(year!, monthNumber!, 0)).getUTCDate())
     expect(calendar.days[0]?.date).toBe(`${month}-01`)
     expect(calendar.days.find((day) => day.date === TODAY)?.status).toBe('completed')
-    // The weekly template keeps Sunday as the only rest day.
-    const restDay = calendar.days.find((day) => day.date !== TODAY && day.status === 'rest')
-    expect(restDay?.weekday).toBe(7)
+    expect(calendar.days.filter((day) => day.date !== TODAY).every((day) => day.status === 'open')).toBe(true)
     expect(calendar.days.every((day) => typeof day.status === 'string')).toBe(true)
 
     const history = (await (
@@ -657,4 +671,193 @@ describe('error handling', () => {
     // No variation may count as cleared before a measured set has met its target.
     expect(dashboard.pathways.every((entry) => entry.cleared === 0)).toBe(true)
   })
+})
+
+describe('adaptive workout journey', () => {
+  const onDate = (date: string) => setSystemTime(new Date(`${date}T12:00:00Z`))
+  const query = () => `today=${new Date().toISOString().slice(0, 10)}&tz=0`
+  const stateFor = async (user: string) => (await (await call(`/api/bootstrap?${query()}`, user)).json()) as Bootstrap
+  const begin = (user: string, dayIndex: number, overrideRecovery = false) =>
+    call(`/api/sessions?${query()}`, user, 'POST', { kind: 'programme', dayIndex, overrideRecovery })
+  const finish = (user: string, session: WorkoutSession) =>
+    call(`/api/sessions/${session.id}/complete?${query()}`, user, 'POST', {})
+
+  async function readSession(response: Response, status = 201): Promise<WorkoutSession> {
+    const result = (await response.json()) as { session: WorkoutSession; error?: string }
+    expect(response.status, result.error).toBe(status)
+    return result.session
+  }
+
+  async function logPrescription(user: string, session: WorkoutSession, day: PlanDay) {
+    for (const item of day.items) {
+      for (let setIndex = 1; setIndex <= item.sets; setIndex += 1) {
+        const response = await call(`/api/sessions/${session.id}/sets`, user, 'POST', {
+          exerciseId: item.exerciseId, setIndex, reps: item.reps ?? 0,
+          holdSeconds: item.hold ?? 0, difficulty: 2, form: 4,
+        })
+        expect(response.status).toBe(201)
+      }
+    }
+  }
+
+  async function doDay(user: string, dayIndex: number) {
+    const session = await readSession(await begin(user, dayIndex))
+    await logPrescription(user, session, session.journey!.day)
+    const completed = await readSession(await finish(user, session), 200)
+    expect(completed.journey?.counted).toBe(true)
+    return completed
+  }
+
+  test('starts midweek, resumes an interrupted session and keeps missed days neutral', async () => {
+    const user = 'journey-midweek'
+    try {
+      onDate('2026-11-04') // Wednesday
+      expect((await stateFor(user)).journey.nextDay?.index).toBe(1)
+      expect((await begin(user, 3)).status).toBe(409)
+      const [first, second] = await Promise.all([begin(user, 1), begin(user, 1)])
+      const responses = await Promise.all([first.json(), second.json()]) as { session: WorkoutSession }[]
+      expect([first.status, second.status].sort()).toEqual([200, 201])
+      const session = responses[0]!.session
+      expect(responses[1]!.session.id).toBe(session.id)
+      expect((await call(`/api/sessions/${session.id}/sets`, user, 'POST', {
+        exerciseId: 'march-in-place', setIndex: 1, holdSeconds: 60, difficulty: 2, form: 4,
+      })).status).toBe(201)
+
+      onDate('2026-11-07') // Two days without activity
+      const resumed = await readSession(await begin(user, 1), 200)
+      expect(resumed.id).toBe(session.id)
+      expect(resumed.journey?.day).toEqual(session.journey?.day)
+      expect(resumed.sets).toHaveLength(1)
+      expect((await stateFor(user)).journey.completed).toBe(0)
+      await logPrescription(user, session, { ...session.journey!.day, items: session.journey!.day.items.slice(1) })
+      const completed = await Promise.all([finish(user, session), finish(user, session)])
+      expect(completed.map((response) => response.status)).toEqual([200, 200])
+      expect((await readSession(await finish(user, session), 200)).journey?.counted).toBe(true)
+      expect((await stateFor(user)).journey).toMatchObject({ completed: 1, nextDay: { index: 2 }, workedOutToday: true })
+      expect((await begin(user, 2, true)).status).toBe(409)
+
+      onDate('2026-11-10')
+      const later = await stateFor(user)
+      expect(later.journey).toMatchObject({ completed: 1, nextDay: { index: 2 }, workedOutToday: false })
+      expect(later.dashboard.week.completedDays).toBe(0)
+      const { days } = (await (await call(`/api/calendar?month=2026-11&${query()}`, user)).json()) as { days: JourneyCalendarDay[] }
+      expect(days.find((day) => day.date === '2026-11-06')?.status).toBe('open')
+      expect(days.find((day) => day.date === '2026-11-07')).toMatchObject({ status: 'completed', sessions: [{ programmeDay: 1 }] })
+    } finally {
+      setSystemTime()
+    }
+  }, 35_000)
+
+  test('recommends recovery after three days and over the weekend, with an override', async () => {
+    const user = 'journey-weekend'
+    try {
+      for (let day = 1; day <= 3; day += 1) {
+        onDate(`2026-11-0${day + 3}`) // Wednesday through Friday
+        await doDay(user, day)
+      }
+      onDate('2026-11-07')
+      expect((await stateFor(user)).journey.recommendation).toMatchObject({ kind: 'recovery', reason: expect.stringContaining('last three days') })
+      expect((await begin(user, 4)).status).toBe(409)
+      expect((await call(`/api/journey/recovery?${query()}`, user, 'POST')).status).toBe(200)
+      expect((await stateFor(user)).journey).toMatchObject({ completed: 3, recoveryLogged: true })
+      const calendar = (await (await call(`/api/calendar?month=2026-11&${query()}`, user)).json()) as { days: JourneyCalendarDay[] }
+      expect(calendar.days.find((day) => day.date === '2026-11-07')?.status).toBe('rest')
+
+      onDate('2026-11-08')
+      const sunday = await stateFor(user)
+      expect(sunday.journey.recommendation).toMatchObject({ kind: 'recovery', reason: expect.stringContaining('this week') })
+      expect(sunday.dashboard.week.completedDays).toBe(3)
+      const override = await readSession(await begin(user, 4, true))
+      expect(override.journey?.day.index).toBe(4)
+      expect((await call(`/api/sessions/${override.id}/cancel`, user, 'POST')).status).toBe(200)
+
+      onDate('2026-11-09')
+      expect((await stateFor(user)).journey).toMatchObject({ nextDay: { index: 4 }, recommendation: { kind: 'workout' } })
+    } finally {
+      setSystemTime()
+    }
+  }, 60_000)
+
+  test('minimum and partial workouts count for the week without advancing the journey', async () => {
+    const user = 'journey-energy'
+    try {
+      onDate('2026-11-04')
+      await call('/api/journal', user, 'POST', { entryDate: '2026-11-04', energy: 1, sleep: 3, soreness: 1, difficulty: 2 })
+      expect((await stateFor(user)).journey.recommendation.kind).toBe('minimum')
+      const session = await readSession(await call(`/api/sessions?${query()}`, user, 'POST', { kind: 'minimum' }))
+      expect(session.journey?.day).toEqual(MINIMUM_WORKOUT)
+      await logPrescription(user, session, MINIMUM_WORKOUT)
+      expect((await readSession(await finish(user, session), 200)).journey?.counted).toBe(false)
+      const afterMinimum = await stateFor(user)
+      expect(afterMinimum.dashboard.week.completedDays).toBe(1)
+      expect(afterMinimum.journey.nextDay?.index).toBe(1)
+
+      onDate('2026-11-05')
+      const partial = await readSession(await begin(user, 1))
+      await logPrescription(user, partial, { ...partial.journey!.day, items: partial.journey!.day.items.slice(0, 1) })
+      expect((await readSession(await finish(user, partial), 200)).journey?.counted).toBe(false)
+      const afterPartial = await stateFor(user)
+      expect(afterPartial.dashboard.week.completedDays).toBe(2)
+      expect(afterPartial.journey).toMatchObject({ completed: 0, nextDay: { index: 1 } })
+    } finally {
+      setSystemTime()
+    }
+  }, 30_000)
+
+  test('recent discomfort and high soreness inform recovery while skill practice stays independent', async () => {
+    const user = 'journey-discomfort'
+    try {
+      onDate('2026-11-04')
+      expect((await call('/api/skills/push/progress', user, 'POST', { action: 'discomfort' })).status).toBe(200)
+      expect((await stateFor(user)).journey.recommendation.kind).toBe('minimum')
+      const practice = await readSession(await call(`/api/sessions?${query()}`, user, 'POST', { kind: 'skill', skillId: 'push' }))
+      expect(practice.journey?.day.items.at(-1)).toMatchObject({ exerciseId: 'wall-pushup', reps: 4 })
+      await logPrescription(user, practice, practice.journey!.day)
+      expect((await readSession(await finish(user, practice), 200)).journey?.counted).toBe(false)
+      expect((await stateFor(user)).journey.nextDay?.index).toBe(1)
+
+      onDate('2026-11-05')
+      await call('/api/journal', user, 'POST', { entryDate: '2026-11-05', energy: 3, sleep: 3, soreness: 5, difficulty: 2 })
+      expect((await stateFor(user)).journey.recommendation).toMatchObject({ kind: 'recovery', reason: expect.stringContaining('soreness') })
+      expect((await begin(user, 1)).status).toBe(409)
+    } finally {
+      setSystemTime()
+    }
+  }, 30_000)
+
+  test('day 28 completes the programme once and older workouts do not become programme credit', async () => {
+    const user = 'journey-finish'
+    try {
+      onDate('2026-11-04')
+      const legacy = await readSession(await call('/api/sessions', user, 'POST', { dayIndex: 5 }))
+      await logPrescription(user, legacy, MINIMUM_WORKOUT)
+      expect((await finish(user, legacy)).status).toBe(200)
+      expect((await stateFor(user)).journey.completed).toBe(0)
+
+      const now = Date.now()
+      const earlier = now - 30 * 86_400_000
+      const db = env.DB!
+      const statements = JOURNEY_DAYS.slice(0, -1).flatMap((day) => {
+        const id = `seed-${user}-${day.index}`
+        return [
+          db.prepare(`INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, completed_at, created_at)
+            VALUES (?, ?, ?, ?, 'completed', ?, ?, ?)`).bind(id, user, day.index, day.name, earlier, earlier, earlier),
+          db.prepare(`INSERT INTO journey_sessions (session_id, owner_sub, kind, programme_day, workout_json, counted)
+            VALUES (?, ?, 'programme', ?, ?, 1)`).bind(id, user, day.index, JSON.stringify(day)),
+        ]
+      })
+      await db.batch(statements)
+      expect((await stateFor(user)).journey).toMatchObject({ completed: 27, nextDay: { index: 28 } })
+      const final = await doDay(user, 28)
+      expect((await readSession(await finish(user, final), 200)).journey?.counted).toBe(true)
+      const complete = await stateFor(user)
+      expect(complete.journey).toMatchObject({ completed: 28, total: 28, nextDay: null })
+      expect(complete.dashboard.totalWorkouts).toBe(29)
+      onDate('2026-11-06')
+      expect((await begin(user, 28)).status).toBe(409)
+      expect((await stateFor(user)).journey.completed).toBe(28)
+    } finally {
+      setSystemTime()
+    }
+  }, 35_000)
 })

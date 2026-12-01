@@ -267,14 +267,6 @@ function Shell() {
         </nav>
 
         <div className="sidebar__foot">
-          <button className="hunter-chip" onClick={() => navigate('/achievements')}>
-            <span className="hunter-chip__rank">{data.dashboard.level.rank}</span>
-            <span>
-              <strong>Level {data.dashboard.level.level}</strong>
-              <small>{data.dashboard.level.xp.toLocaleString()} XP</small>
-            </span>
-            <Icon name="chevron" size={14} />
-          </button>
           <div className="sidebar__account">
             <span className="account-name">{data.dashboard.profile.displayName}</span>
             {session.mode === 'local' ? (
@@ -302,7 +294,6 @@ function Shell() {
           </a>
           <div className="row">
             {themeToggle}
-            <span className="hunter-chip__rank">{data.dashboard.level.rank}</span>
             <button
               className="icon-btn"
               aria-label="Open navigation"

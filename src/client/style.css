@@ -3392,3 +3392,90 @@ input[type="file"] {
   width: 100%;
   height: auto;
 }
+
+/* Training journey */
+.journey-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 6px 24px;
+  list-style: none;
+  padding: 0;
+}
+
+.journey-preview li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.journey-preview li span:last-child {
+  flex: none;
+  text-align: right;
+}
+
+.journey-check-in {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.journey-check-in summary {
+  width: fit-content;
+  color: var(--accent-deep);
+  cursor: pointer;
+}
+
+.journey-check-in form {
+  margin-top: 16px;
+}
+
+.journey-phases {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  gap: 12px;
+}
+
+.journey-phase {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.journey-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin-top: 10px;
+}
+
+.journey-days li {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: 12px var(--mono);
+  color: var(--grey-1);
+}
+
+.journey-days .is-complete {
+  background: var(--accent-glow);
+  color: var(--accent-deep);
+}
+
+.journey-days .is-next {
+  color: var(--accent-deep);
+  border-color: var(--accent-deep);
+  font-weight: 700;
+}
+
+.calendar__day.is-rest .calendar__session {
+  color: var(--grey-1);
+}

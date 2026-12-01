@@ -119,6 +119,25 @@ const schema = [
     created_at BIGINT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS measurements_owner ON measurements(owner_sub, measured_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS journey_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    owner_sub TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('programme', 'minimum', 'skill')),
+    programme_day INTEGER CHECK (programme_day BETWEEN 1 AND 28),
+    workout_json TEXT NOT NULL,
+    log_version INTEGER NOT NULL DEFAULT 0,
+    counted INTEGER NOT NULL DEFAULT 0 CHECK (counted IN (0, 1)),
+    CHECK (counted = 0 OR kind = 'programme'),
+    CHECK ((kind = 'programme' AND programme_day IS NOT NULL) OR
+           (kind IN ('minimum', 'skill') AND programme_day IS NULL))
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS journey_counted_day
+    ON journey_sessions(owner_sub, programme_day) WHERE counted = 1`,
+  `CREATE TABLE IF NOT EXISTS journey_recovery_days (
+    owner_sub TEXT NOT NULL,
+    day_key TEXT NOT NULL,
+    PRIMARY KEY (owner_sub, day_key)
+  )`,
 ]
 
 const ready = new WeakMap<Database, Promise<void>>()
@@ -228,6 +247,10 @@ export type SessionRow = {
   duration_seconds: number
   xp_awarded: number
   summary_json: string | null
+  journey_kind?: NonNullable<WorkoutSession['journey']>['kind'] | null
+  journey_workout_json?: string | null
+  journey_counted?: number | null
+  journey_log_version?: number | null
 }
 
 export const mapSession = (row: SessionRow): WorkoutSession => ({
@@ -235,10 +258,17 @@ export const mapSession = (row: SessionRow): WorkoutSession => ({
   dayIndex: row.day_index,
   dayName: row.day_name,
   status: row.status as WorkoutSession['status'],
-  startedAt: row.started_at,
-  completedAt: row.completed_at,
+  startedAt: Number(row.started_at),
+  completedAt: row.completed_at === null ? null : Number(row.completed_at),
   durationSeconds: row.duration_seconds,
   xpAwarded: row.xp_awarded,
+  ...(row.journey_kind && row.journey_workout_json ? {
+    journey: {
+      kind: row.journey_kind,
+      day: JSON.parse(row.journey_workout_json) as NonNullable<WorkoutSession['journey']>['day'],
+      counted: row.journey_counted === 1,
+    },
+  } : {}),
 })
 
 export type SetRow = {
@@ -262,7 +292,7 @@ export const mapSet = (row: SetRow): SetLog => ({
   holdSeconds: row.hold_seconds,
   difficulty: row.difficulty,
   form: row.form,
-  createdAt: row.created_at,
+  createdAt: Number(row.created_at),
 })
 
 export type SkillRow = {

@@ -1,114 +1,67 @@
 import { useEffect, useState } from 'react'
 import { WEEKDAYS } from '../../shared/program'
-import type { Bootstrap, Schedule } from '../../shared/types'
+import type { Bootstrap, JourneyCalendarDay } from '../../shared/types'
 import { Icon } from '../components/icons'
-import { Button, Chip, Loading, Meter, Notice, Panel, Stat } from '../components/ui'
+import { Button, Chip, Loading, Panel, Stat } from '../components/ui'
 import { useApp } from '../context'
-import { api, formatDuration, localTodayKey, withUserTime } from '../lib'
+import { api, dateFromKey, formatDuration, localTodayKey, withUserTime } from '../lib'
 
-type CalendarDay = {
-  date: string
-  weekday: number
-  planDayIndex: number
-  planName: string | null
-  sessions: { id: string; dayIndex: number; dayName: string; durationSeconds: number; xp: number }[]
-  status: 'completed' | 'planned' | 'rest' | 'missed' | 'active'
-  rescheduled: boolean
+const statusLabels = {
+  completed: 'Workout logged',
+  active: 'Workout in progress',
+  rest: 'Recovery logged',
+  open: 'No activity logged',
 }
 
 function monthLabel(key: string): string {
-  const [year, month] = key.split('-').map(Number)
-  return new Date(year!, month! - 1, 1).toLocaleDateString(undefined, {
-    month: 'long',
-    year: 'numeric',
-  })
+  return dateFromKey(`${key}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
 }
 
 function shiftMonth(key: string, delta: number): string {
-  const [year, month] = key.split('-').map(Number)
-  const date = new Date(year!, month! - 1 + delta, 1)
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+  const date = dateFromKey(`${key}-01`)
+  date.setMonth(date.getMonth() + delta)
+  return localTodayKey(date).slice(0, 7)
 }
 
 export function CalendarView({ data }: { data: Bootstrap }) {
-  const { refresh, setError, navigate } = useApp()
-  const [month, setMonth] = useState(localTodayKey().slice(0, 7))
-  const [days, setDays] = useState<CalendarDay[] | null>(null)
-  const [selected, setSelected] = useState<string | null>(localTodayKey())
-  const [schedule, setSchedule] = useState<Schedule>(data.plan.schedule)
-  const [saving, setSaving] = useState(false)
-  const [starting, setStarting] = useState(false)
+  const { setError, navigate } = useApp()
+  const today = localTodayKey()
+  const [month, setMonth] = useState(today.slice(0, 7))
+  const [days, setDays] = useState<JourneyCalendarDay[] | null>(null)
+  const [selected, setSelected] = useState(today)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    let live = true
+    const controller = new AbortController()
     setDays(null)
-    void (async () => {
-      try {
-        const response = await api<{ days: CalendarDay[] }>(
-          withUserTime(`/api/calendar?month=${month}`),
-        )
-        if (live) setDays(response.days)
-      } catch (error) {
-        if (live) setError(error instanceof Error ? error.message : 'Could not load the calendar.')
-      }
-    })()
-    return () => {
-      live = false
-    }
+    setFailed(false)
+    void api<{ days: JourneyCalendarDay[] }>(withUserTime(`/api/calendar?month=${month}`), { signal: controller.signal })
+      .then((response) => setDays(response.days))
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return
+        setFailed(true)
+        setError(error instanceof Error ? error.message : 'Could not load the calendar.')
+      })
+    return () => controller.abort()
   }, [month, setError])
 
-  useEffect(() => setSchedule(data.plan.schedule), [data.plan.schedule])
-
-  const selectedDay = days?.find((day) => day.date === selected) ?? null
-  const firstWeekday = days?.length
-    ? (new Date(`${days[0]!.date}T12:00:00`).getDay() + 6) % 7
-    : 0
-  const completedThisMonth = days?.filter((day) => day.status === 'completed').length ?? 0
-  const missedThisMonth = days?.filter((day) => day.status === 'missed').length ?? 0
-
-  async function saveSchedule() {
-    setSaving(true)
-    setError('')
-    try {
-      await api('/api/plan/schedule', { method: 'PUT', json: { schedule } })
-      await refresh(true)
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the schedule.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function startDay(dayIndex: number) {
-    setStarting(true)
-    setError('')
-    try {
-      await api('/api/sessions', { json: { dayIndex } })
-      await refresh(true)
-      navigate('/train')
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not start the session.')
-    } finally {
-      setStarting(false)
-    }
-  }
+  const selectedDay = days?.find((day) => day.date === selected)
+  const firstWeekday = (days?.[0]?.weekday ?? 1) - 1
+  const completedThisMonth = days?.filter((day) => day.status === 'completed').length
+  const recoveryThisMonth = days?.filter((day) => day.status === 'rest').length
 
   return (
     <div className="stack">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Schedule</span>
           <h1>Training calendar</h1>
-          <p>
-            The five-day split is the default. Missed sessions stay missed — they are never pushed
-            into recovery days automatically.
-          </p>
+          <p>See the workouts and recovery days you logged. Your next programme day is the same whenever you return.</p>
         </div>
         <div className="row">
           <Button variant="quiet" size="sm" onClick={() => setMonth(shiftMonth(month, -1))} aria-label="Previous month">
             <Icon name="chevron" size={16} className="flip" />
           </Button>
-          <span className="month-label">{monthLabel(month)}</span>
+          <span className="month-label" aria-live="polite">{monthLabel(month)}</span>
           <Button variant="quiet" size="sm" onClick={() => setMonth(shiftMonth(month, 1))} aria-label="Next month">
             <Icon name="chevron" size={16} />
           </Button>
@@ -116,140 +69,70 @@ export function CalendarView({ data }: { data: Bootstrap }) {
       </header>
 
       <div className="stat-grid stat-grid--four">
-        <Stat label="Completed" value={completedThisMonth} note="this month" icon="check" accent />
-        <Stat label="Missed" value={missedThisMonth} note="scheduled days" icon="info" />
-        <Stat label="Current streak" value={data.dashboard.streak} note="days kept" icon="flame" />
-        <Stat label="Weekly goal" value={`${data.dashboard.week.completedDays}/${data.plan.weeklyGoal}`} note="this week" icon="target" />
+        <Stat label="Active days" value={completedThisMonth ?? '—'} note="this month" icon="check" accent />
+        <Stat label="Recovery days" value={recoveryThisMonth ?? '—'} note="this month" icon="heart" />
+        <Stat label="Programme" value={`${data.journey.completed}/${data.journey.total}`} note="workouts completed" icon="paths" />
+        <Stat label="Weekly goal" value={`${data.dashboard.week.completedDays}/${data.dashboard.week.goalDays}`} note="active days this week" icon="target" />
       </div>
 
-      {!days ? (
-        <Loading label="Loading calendar" />
-      ) : (
+      {!days ? (!failed && <Loading label="Loading calendar" />) : (
         <Panel className="calendar-panel">
-          <div className="calendar" role="grid" aria-label={`${monthLabel(month)} calendar`}>
+          <div className="calendar" aria-label={`${monthLabel(month)} calendar`}>
             {WEEKDAYS.map((day) => (
-              <div key={day} className="calendar__weekday" role="columnheader">
-                {day.slice(0, 3)}
-              </div>
+              <div key={day} className="calendar__weekday">{day.slice(0, 3)}</div>
             ))}
             {Array.from({ length: firstWeekday }).map((_, index) => (
-              <div key={`blank-${index}`} className="calendar__blank" />
+              <div key={index} className="calendar__blank" aria-hidden="true" />
             ))}
             {days.map((day) => {
-              const number = Number(day.date.slice(-2))
-              const isToday = day.date === localTodayKey()
+              const programmeDay = day.sessions.find((session) => session.programmeDay)?.programmeDay
               return (
                 <button
                   key={day.date}
-                  role="gridcell"
-                  className={`calendar__day is-${day.status} ${selected === day.date ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}`}
+                  type="button"
+                  className={`calendar__day is-${day.status} ${selected === day.date ? 'is-selected' : ''} ${today === day.date ? 'is-today' : ''}`}
                   onClick={() => setSelected(day.date)}
-                  aria-label={`${day.date}: ${day.status}${day.planName ? `, ${day.planName}` : ''}`}
+                  aria-label={`${day.date}, ${statusLabels[day.status]}${programmeDay ? `, Day ${programmeDay}` : ''}`}
+                  aria-current={today === day.date ? 'date' : undefined}
+                  aria-pressed={selected === day.date}
                 >
-                  <span className="calendar__number">{number}</span>
-                  {day.planName && (
-                    <span className="calendar__plan">{day.planName.split('—')[1]?.trim() ?? day.planName}</span>
-                  )}
-                  {day.sessions.length > 0 && (
-                    <span className="calendar__session">
-                      <Icon name="check" size={11} /> {day.sessions.length}
-                    </span>
-                  )}
-                  {day.rescheduled && <span className="calendar__flag">moved</span>}
+                  <span className="calendar__number">{Number(day.date.slice(-2))}</span>
+                  {programmeDay && <span className="calendar__plan">Day {programmeDay}</span>}
+                  {day.status !== 'open' && <span className="calendar__session" aria-hidden="true"><Icon name={day.status === 'rest' ? 'heart' : day.status === 'active' ? 'clock' : 'check'} size={13} /></span>}
                 </button>
               )
             })}
           </div>
           <div className="calendar__legend">
-            <span><i className="dot dot--accent" /> completed</span>
-            <span><i className="dot dot--line" /> planned</span>
-            <span><i className="dot dot--warn" /> missed</span>
-            <span><i className="dot dot--grey" /> recovery</span>
+            <span><Icon name="check" size={14} /> Workout</span>
+            <span><Icon name="clock" size={14} /> In progress</span>
+            <span><Icon name="heart" size={14} /> Recovery</span>
           </div>
         </Panel>
       )}
 
       {selectedDay && (
-        <Panel
-          eyebrow={selectedDay.date}
-          title={selectedDay.planName ?? (selectedDay.weekday > 5 ? 'Recovery day' : 'Rest day')}
-          action={<Chip tone={selectedDay.status === 'completed' ? 'accent' : selectedDay.status === 'missed' ? 'warn' : 'muted'}>{selectedDay.status}</Chip>}
-        >
-          {selectedDay.sessions.length > 0 ? (
+        <Panel eyebrow={selectedDay.date} title={statusLabels[selectedDay.status]}>
+          {selectedDay.sessions.length > 0 && (
             <ul className="session-list">
               {selectedDay.sessions.map((session) => (
                 <li key={session.id}>
                   <div>
                     <strong>{session.dayName}</strong>
-                    <span className="muted">
-                      {formatDuration(session.durationSeconds)} · {session.xp} XP
-                    </span>
+                    {session.durationSeconds > 0 && <span className="muted">{formatDuration(session.durationSeconds)}</span>}
                   </div>
-                  <Chip tone="accent">Logged</Chip>
+                  {session.programmeDay && <Chip tone="accent">Day {session.programmeDay} completed</Chip>}
                 </li>
               ))}
             </ul>
-          ) : (
-            <p className="muted">
-              {selectedDay.status === 'missed'
-                ? 'This scheduled session was not completed. It stays in the record as missed — no guilt mechanic, no forced make-up day.'
-                : 'No session logged for this date.'}
-            </p>
           )}
-          <div className="row">
-            <Button
-              variant="primary"
-              icon="play"
-              loading={starting}
-              onClick={() => void startDay(selectedDay.planDayIndex || 1)}
-            >
-              {selectedDay.sessions.length ? 'Train another session' : 'Start this day'}
-            </Button>
-            <Button variant="quiet" onClick={() => navigate('/train')}>
-              Choose a different day
-            </Button>
-          </div>
+          {selectedDay.status === 'active' ? (
+            <Button variant="primary" icon="play" onClick={() => navigate('/train')}>Resume workout</Button>
+          ) : selectedDay.date === today && (
+            <Button variant="outline" onClick={() => navigate('/')}>View today’s workout</Button>
+          )}
         </Panel>
       )}
-
-      <Panel eyebrow="Weekly template" title="Customise training days">
-        <div className="schedule-editor">
-          {WEEKDAYS.map((label, index) => {
-            const key = String(index + 1)
-            return (
-              <label key={key} className="schedule-row">
-                <span>{label}</span>
-                <select
-                  value={schedule[key] ?? 0}
-                  onChange={(event) => setSchedule({ ...schedule, [key]: Number(event.target.value) })}
-                >
-                  <option value={0}>Recovery</option>
-                  {data.plan.days.map((day) => (
-                    <option key={day.index} value={day.index}>
-                      {day.name.replace(`Day ${day.index} — `, `Day ${day.index}: `)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )
-          })}
-        </div>
-        <div className="schedule-summary">
-          <Meter
-            value={WEEKDAYS.filter((_, index) => (schedule[String(index + 1)] ?? 0) > 0).length}
-            max={7}
-            label="Training days per week"
-            showValue
-          />
-        </div>
-        <Notice tone="info">
-          Scheduling the same day twice in a week is allowed. Changing days never deletes completed
-          history.
-        </Notice>
-        <Button variant="primary" onClick={() => void saveSchedule()} loading={saving}>
-          Save weekly template
-        </Button>
-      </Panel>
     </div>
   )
 }

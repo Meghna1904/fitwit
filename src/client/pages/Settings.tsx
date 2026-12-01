@@ -48,7 +48,7 @@ export function SettingsView({ data }: { data: Bootstrap }) {
               onChange={(event) => setName(event.target.value)}
             />
           </Field>
-          <Field label="Weekly training goal" hint="Scheduled days per week. The default split uses 5.">
+          <Field label="Weekly activity goal" hint="Aim for 3–5 active days at a pace that works for you.">
             <input
               type="number"
               min={1}
@@ -62,7 +62,7 @@ export function SettingsView({ data }: { data: Bootstrap }) {
               Save changes
             </Button>
             <Button variant="quiet" icon="calendar" onClick={() => navigate('/calendar')}>
-              Weekly schedule
+              Training calendar
             </Button>
           </div>
           {saved && <Notice tone="success">Settings saved.</Notice>}
@@ -136,11 +136,9 @@ export function SettingsView({ data }: { data: Bootstrap }) {
 
       <Panel eyebrow="About" title="Fitweb">
         <p className="muted max-copy">
-          A calm, beginner-first home training space built around five short pathways: upper body,
-          lower body and glutes, core, gentle skills, and mobility & posture. Every session takes
-          about twenty minutes, needs no equipment, and starts at the easiest variation. Progress
-          only appears once measured, repeated, well-rated sets agree — and you can always choose to
-          stay where you are.
+          Fitweb’s 28-workout programme starts at about five minutes and builds to twenty. Training
+          alternates whole-body strength with mobility and balance. A sturdy chair and a wall are the
+          only supports needed. The next workout is ready whenever you return.
         </p>
         <div className="about-tags">
           <Chip tone="muted">No gym equipment needed</Chip>

@@ -4,6 +4,7 @@ import { LOWER_EXERCISES } from './exercises-lower.js'
 import { MOBILITY_EXERCISES } from './exercises-mobility.js'
 import { SKILL_EXERCISES } from './exercises-skill.js'
 import { UPPER_EXERCISES } from './exercises-upper.js'
+import { BEGINNER_EXERCISES } from './exercises-beginner.js'
 import { EASY_WALK_ID } from './program.js'
 
 export const PATHWAYS: Record<
@@ -258,6 +259,7 @@ export const SKILLS: Skill[] = [
 ]
 
 export const EXERCISES: Exercise[] = [
+  ...BEGINNER_EXERCISES,
   ...UPPER_EXERCISES,
   ...LOWER_EXERCISES,
   ...CORE_EXERCISES,

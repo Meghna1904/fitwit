@@ -41,7 +41,7 @@ const STATUS_COPY: Record<SkillView['recommendation']['status'], { label: string
 }
 
 export function PathwaysView({ data }: { data: Bootstrap }) {
-  const { path, refresh, setError } = useApp()
+  const { path, refresh, setError, navigate } = useApp()
   const initialPathway = useMemo(() => {
     const query = path.split('?')[1]
     const value = new URLSearchParams(query ?? '').get('pathway')
@@ -73,6 +73,25 @@ export function PathwaysView({ data }: { data: Bootstrap }) {
   }, [tab, analytics])
 
   const skillViews = data.skills.filter((view) => view.skill.pathway === pathway)
+  const recoveryRecommended = data.journey.recommendation.kind === 'recovery'
+
+  async function practise(view: SkillView) {
+    if (data.activeSession) {
+      navigate('/train')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await api(withUserTime('/api/sessions'), { json: { kind: 'skill', skillId: view.skill.id, overrideRecovery: recoveryRecommended } })
+      await refresh(true)
+      navigate('/train')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not start skill practice.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function act(view: SkillView, action: string, extra?: Record<string, unknown>) {
     setBusy(true)
@@ -285,6 +304,9 @@ export function PathwaysView({ data }: { data: Bootstrap }) {
                       )}
 
                       <div className="skill-actions">
+                        <Button variant="outline" size="sm" icon="play" disabled={busy || data.journey.workedOutToday} onClick={() => void practise(view)}>
+                          {data.activeSession ? 'Resume workout' : recoveryRecommended ? 'Practise variation anyway' : 'Practise this variation'}
+                        </Button>
                         <Button
                           variant="primary"
                           size="sm"
@@ -525,7 +547,7 @@ function AnalyticsTab({
             </tbody>
           </table>
           <p className="fine-print">
-            Pathways with low recent volume may simply not be scheduled this month. This is measured
+            Some pathways may appear less often in your recent workouts. This is measured
             volume, not a judgement of fitness.
           </p>
         </Panel>
