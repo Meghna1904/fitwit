@@ -4,6 +4,7 @@ import { FOUNDATION_STAGE, JOURNEY_PHASES, PROGRAMME_STAGES } from '../../shared
 import { PROGRAM } from '../../shared/program'
 import type { Bootstrap, Dashboard, JourneyState, JourneyWorkoutKind, PlanItem, StageReview } from '../../shared/types'
 import { useApp } from '../context'
+import { ExerciseThumbnail } from '../illustrations/ExerciseDemonstration'
 import { api, formatDuration, localTodayKey, percent, withUserTime } from '../lib'
 import { Button, Meter, Notice, Panel, Rating, Stat } from './ui'
 
@@ -181,7 +182,10 @@ function ExercisePreview({ items }: { items: PlanItem[] }) {
     <ul className="journey-preview">
       {items.map((item) => (
         <li key={item.exerciseId}>
-          <span>{exerciseById(item.exerciseId)?.name ?? item.exerciseId}</span>
+          <span className="exercise-preview__name">
+            <ExerciseThumbnail exerciseId={item.exerciseId} size="row" />
+            {exerciseById(item.exerciseId)?.name ?? item.exerciseId}
+          </span>
           <span className="mono muted">{item.sets} × {item.hold ? formatDuration(item.hold) : `${item.reps} reps`}{item.eachSide ? ' per side' : ''}</span>
         </li>
       ))}

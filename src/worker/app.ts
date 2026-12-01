@@ -1059,7 +1059,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       : c.env.ASSETS?.fetch(c.req.raw) ?? c.text('Not found', 404),
   )
   app.onError((error, c) => {
-    console.error('Fitweb API error', error)
+    console.error('Fitwit API error', error)
     return c.json({ error: 'Something went wrong. Please try again.' }, 500)
   })
   return app

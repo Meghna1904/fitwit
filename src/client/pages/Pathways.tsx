@@ -16,6 +16,7 @@ import {
   Stat,
 } from '../components/ui'
 import { useApp } from '../context'
+import { ExerciseDemonstration } from '../illustrations/ExerciseDemonstration'
 import { api, formatDate, formatDuration, percent, withUserTime } from '../lib'
 
 type HistoryPoint = {
@@ -219,6 +220,7 @@ export function PathwaysView({ data }: { data: Bootstrap }) {
 
                   {isOpen && (
                     <div className="skill-card__body">
+                      <ExerciseDemonstration exercise={view.currentExercise} />
                       <div className="skill-cols">
                         <div>
                           <span className="eyebrow">Recommendation</span>

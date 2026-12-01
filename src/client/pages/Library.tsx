@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { EXERCISES, PATHWAYS, PATHWAY_ORDER, exerciseById } from '../../shared/catalog'
 import type { Bootstrap, Exercise, ExerciseCategory, Pathway } from '../../shared/types'
 import { Icon } from '../components/icons'
-import { PoseGlyph } from '../components/PoseGlyph'
+import { ExerciseDemonstration, ExerciseThumbnail } from '../illustrations/ExerciseDemonstration'
 import { Button, Chip, Empty, Modal, Notice, Panel, Toggle } from '../components/ui'
 import { useApp } from '../context'
 
@@ -143,6 +143,7 @@ export function LibraryView({ data }: { data: Bootstrap }) {
             const skill = skillFor(exercise.id)
             return (
               <button key={exercise.id} className="exercise-card" onClick={() => setSelected(exercise)}>
+                <ExerciseThumbnail exerciseId={exercise.id} />
                 <div className="exercise-card__top">
                   <span className="eyebrow">{PATHWAYS[exercise.pathway].short}</span>
                   <span className="difficulty" aria-label={`Difficulty ${exercise.difficulty} of 5`}>
@@ -222,7 +223,7 @@ export function LibraryView({ data }: { data: Bootstrap }) {
               ))}
             </div>
 
-            <PoseGlyph category={detail.category} label={`${detail.name} body position illustration`} />
+            <ExerciseDemonstration exercise={detail} showFallback={false} />
 
             {detail.equipmentNote && <Notice tone="info">{detail.equipmentNote}</Notice>}
 

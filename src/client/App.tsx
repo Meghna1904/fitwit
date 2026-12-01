@@ -46,7 +46,7 @@ export default function App() {
         if (current.user) await refresh(true)
       } catch (err) {
         if (live) {
-          setError(err instanceof Error ? err.message : 'Could not reach Fitweb.');
+          setError(err instanceof Error ? err.message : 'Could not reach Fitwit.');
           setLoading(false)
         }
       } finally {
@@ -143,7 +143,7 @@ function Shell() {
     return (
       <div className="splash">
         <div className="splash__mark">
-          Fit<span>web</span>
+          Fit<span>wit</span>
         </div>
         <Loading label="Opening your training space" />
       </div>
@@ -155,7 +155,7 @@ function Shell() {
         <div className="auth-card">
           <div className="auth-card__top">
             <div className="splash__mark">
-              Fit<span>web</span>
+              Fit<span>wit</span>
             </div>
             {themeToggle}
           </div>
@@ -187,7 +187,7 @@ function Shell() {
     return (
       <div className="splash">
         <div className="splash__mark">
-          Fit<span>web</span>
+          Fit<span>wit</span>
         </div>
         {error ? (
           <div className="auth-card auth-card--inline">
@@ -233,7 +233,7 @@ function Shell() {
               <Icon name="bolt" size={18} />
             </span>
             <span className="brand__word">
-              Fit<span>web</span>
+              Fit<span>wit</span>
             </span>
           </a>
           {themeToggle}
@@ -284,7 +284,7 @@ function Shell() {
             }}
           >
             <span className="brand__word">
-              Fit<span>web</span>
+              Fit<span>wit</span>
             </span>
           </a>
           <div className="row">

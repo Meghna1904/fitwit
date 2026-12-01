@@ -58,7 +58,7 @@ export function AccountForm() {
         setCreating(!creating)
         setMessage('')
       }}>
-        {creating ? 'Already have an account? Sign in' : 'New to Fitweb? Create an account'}
+        {creating ? 'Already have an account? Sign in' : 'New to Fitwit? Create an account'}
       </button>
     </form>
   )

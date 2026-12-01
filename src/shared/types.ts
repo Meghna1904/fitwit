@@ -1,4 +1,4 @@
-/** Shared domain + API types for Fitweb. Used by the Worker and the browser. */
+/** Shared domain + API types for Fitwit. Used by the Worker and the browser. */
 
 export type Pathway = 'upper' | 'lower' | 'core' | 'skill' | 'mobility'
 

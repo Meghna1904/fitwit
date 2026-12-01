@@ -13,7 +13,7 @@ import type {
 } from '../../shared/types'
 import { Icon } from '../components/icons'
 import { JourneyWorkout, StageReviewPanel } from '../components/Journey'
-import { PoseGlyph } from '../components/PoseGlyph'
+import { ExerciseDemonstration } from '../illustrations/ExerciseDemonstration'
 import {
   Button,
   Chip,
@@ -509,6 +509,8 @@ function WorkoutMode({
         {item.note && <p className="workout__note">{item.note}</p>}
         {item.eachSide && <p className="workout__note">Do both sides before logging the reps or time for one side.</p>}
 
+        <ExerciseDemonstration exercise={exercise} />
+
         <div className="set-tracker">
           {Array.from({ length: item.sets }).map((_, setNumber) => {
             const record = logged.find((set) => set.setIndex === setNumber + 1)
@@ -681,7 +683,7 @@ function WorkoutMode({
 
       <Modal open={modal === 'technique'} onClose={() => setModal(null)} title={exercise.name} eyebrow="Form guide">
         <div className="technique">
-          <PoseGlyph category={exercise.category} label={`${exercise.name} position illustration`} size="sm" />
+          <ExerciseDemonstration exercise={exercise} showFallback={false} />
           <div>
             <span className="eyebrow">Starting position</span>
             <p>{exercise.startingPosition}</p>

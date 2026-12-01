@@ -6,7 +6,7 @@ import type { Database } from './database.js'
 import type { JournalEntry, Measurement, Profile, Schedule, SetLog, SkillState, WorkoutSession } from '../shared/types.js'
 
 /**
- * Fitweb schema. All tables are scoped by the authenticated user's `sub`.
+ * Fitwit schema. All tables are scoped by the authenticated user's `sub`.
  * Schema creation is idempotent; additive changes are appended deliberately.
  */
 const schema = [

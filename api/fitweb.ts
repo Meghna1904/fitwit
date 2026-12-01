@@ -22,7 +22,7 @@ if (process.env.DATABASE_URL) {
     max: 5,
     idleTimeoutMillis: 5_000,
     connectionTimeoutMillis: 10_000,
-    // Fitweb uses int8 for millisecond timestamps and bounded aggregates.
+    // Fitwit uses int8 for millisecond timestamps and bounded aggregates.
     types: {
       getTypeParser(oid: number) {
         return oid === pg.types.builtins.INT8 ? Number : pg.types.getTypeParser(oid)

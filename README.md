@@ -1,4 +1,4 @@
-# Fitweb
+# Fitwit
 
 A beginner-friendly home training space with a 28-workout journey, five skill pathways, a recovery
 journal, and optional practice. The programme uses bodyweight movements with a sturdy chair and a wall.
@@ -29,12 +29,12 @@ workout. You can reduce reps or hold times within a set. Partial workouts, the o
 minimum workout, and skill practice count towards weekly activity. The programme stays at its current
 day until that day's prescribed session is complete.
 
-Fitweb recommends a recovery day after three consecutive active days and on weekends after three
+Fitwit recommends a recovery day after three consecutive active days and on weekends after three
 workouts in the current Monday-to-Sunday week. You can log recovery or choose to train anyway. An
 optional daily check-in and recent training ratings can suggest an easier workout or recovery.
 
 The programme roadmap adds Build (days 29–56, about 15–25 minutes), Advance (days 57–84, about
-20–30 minutes), and Continuous training (day 85 onward). After Day 28, Fitweb reviews logged
+20–30 minutes), and Continuous training (day 85 onward). After Day 28, Fitwit reviews logged
 workouts, duration, consistency, records, and exercise improvements. It recommends moving on,
 extending the stage, or prioritising recovery. You choose when to start Build. Day 29 is a familiar
 bridge workout. Later prescriptions and continuous workout generation are reserved for a future update,
@@ -86,6 +86,9 @@ npm ci
 npm run dev        # http://127.0.0.1:5174
 ```
 
+Open `/dev/illustrations` on the Vite development server to inspect all beginner programme SVGs,
+their key poses, and the movement controls in either theme.
+
 `npm run dev` starts two processes:
 
 1. **Miniflare** (real `workerd`) on `127.0.0.1:8788` with a persisted local D1 database
@@ -134,9 +137,9 @@ Set these server-side Vercel environment variables before deploying:
 - `NEON_AUTH_BASE_URL` is the Neon Auth URL for the database branch.
 - `NEON_AUTH_COOKIE_SECRET` is a cryptographically random secret of at least 32 characters.
 
-Add `APP_ORIGIN` as a trusted domain in Neon Auth. Fitweb creates the training schema on the
+Add `APP_ORIGIN` as a trusted domain in Neon Auth. Fitwit creates the training schema on the
 first authenticated data request. The Vercel launch starts with an empty database and new accounts.
-The earlier site can still be accessed at [Fitweb on Freebuff](https://fitweb-gje6do.freebuff.site).
+The earlier site can still be accessed at [the original Freebuff site](https://fitweb-gje6do.freebuff.site).
 
 ---
 

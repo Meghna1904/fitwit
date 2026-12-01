@@ -126,16 +126,16 @@ export function SettingsView({ data }: { data: Bootstrap }) {
             <li>Recovery ratings are self-reported, not medical assessments.</li>
           </ul>
           <Notice tone="warn" title="Not medical advice">
-            Fitweb is a training and journaling tool. It cannot diagnose injuries or replace a
+            Fitwit is a training and journaling tool. It cannot diagnose injuries or replace a
             physiotherapist, doctor or qualified coach. If something hurts persistently, stop and seek
             professional advice.
           </Notice>
         </Panel>
       </div>
 
-      <Panel eyebrow="About" title="Fitweb">
+      <Panel eyebrow="About" title="Fitwit">
         <p className="muted max-copy">
-          Fitweb’s 28-workout programme starts at about five minutes and builds to twenty. Training
+          Fitwit’s 28-workout programme starts at about five minutes and builds to twenty. Training
           alternates whole-body strength with mobility and balance. A sturdy chair and a wall are the
           only supports needed. The next workout is ready whenever you return.
         </p>

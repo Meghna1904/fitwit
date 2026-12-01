@@ -385,7 +385,7 @@ export const UPPER_EXERCISES: Exercise[] = [
     difficulty: 5,
     muscles: ['Lats', 'Chest', 'Triceps', 'Core'],
     equipment: ['optional-support'],
-    equipmentNote: 'Requires a bar. Optional only — no Fitweb milestone depends on it.',
+    equipmentNote: 'Requires a bar. Optional only — no Fitwit milestone depends on it.',
     optional: true,
     startingPosition: 'Hang from a bar with a false grip if comfortable.',
     execution: [

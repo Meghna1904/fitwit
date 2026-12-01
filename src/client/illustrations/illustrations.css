@@ -1,0 +1,115 @@
+:root {
+  --figure-color: #ff69b4;
+  --figure-joint: #f9a8d4;
+  --figure-outline: #9d285f;
+  --figure-equipment: #76717a;
+}
+
+:root[data-theme="dark"] {
+  --figure-outline: transparent;
+  --figure-equipment: #898690;
+}
+
+.human-figure {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 240 / 176;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.human-figure__equipment {
+  stroke: var(--figure-equipment);
+  stroke-width: 2.5;
+}
+
+.human-figure__wall-plane {
+  stroke-width: 1.6;
+  opacity: 0.72;
+}
+
+.human-figure__outline {
+  stroke: var(--figure-outline);
+  stroke-width: 7.1;
+}
+
+.human-figure__bone {
+  stroke: var(--figure-color);
+  stroke-width: 5.2;
+}
+
+.human-figure__head {
+  fill: var(--panel-2);
+}
+
+.human-figure__joint {
+  fill: var(--figure-joint);
+}
+
+.human-figure__far {
+  opacity: 0.6;
+}
+
+.exercise-demonstration,
+.exercise-thumbnail {
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+}
+
+.exercise-demonstration {
+  width: min(100%, 310px);
+  margin: 0;
+  align-self: center;
+}
+
+.exercise-demonstration__controls {
+  border-top: 1px solid var(--line);
+  justify-content: center;
+  gap: 4px 8px;
+  padding: 7px;
+}
+
+.exercise-demonstration__instructions summary {
+  cursor: pointer;
+  color: var(--accent-deep);
+}
+
+.exercise-demonstration__instructions p {
+  margin: 8px 0;
+}
+
+.exercise-thumbnail {
+  display: block;
+}
+
+.exercise-thumbnail--card {
+  width: min(100%, 215px);
+  align-self: center;
+}
+
+.exercise-thumbnail--row {
+  width: 57px;
+  flex: 0 0 57px;
+}
+
+.exercise-preview__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.illustration-gallery {
+  max-width: 1220px;
+  margin-inline: auto;
+  padding: 24px 16px;
+}
+
+.illustration-gallery__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+}

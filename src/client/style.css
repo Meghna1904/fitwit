@@ -3240,27 +3240,6 @@ input[type="file"] {
   }
 }
 
-/* ============================ pose glyph ============================ */
-.pose-glyph {
-  width: 240px;
-  max-width: 100%;
-  align-self: center;
-  padding: 6px;
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-}
-
-.pose-glyph--sm {
-  width: 170px;
-}
-
-.pose-glyph svg {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
 /* Training journey */
 .journey-preview {
   display: grid;
@@ -3280,7 +3259,7 @@ input[type="file"] {
   border-bottom: 1px solid var(--line);
 }
 
-.journey-preview li span:last-child {
+.journey-preview li > span:last-child {
   flex: none;
   text-align: right;
 }
