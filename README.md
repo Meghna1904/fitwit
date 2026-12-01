@@ -33,6 +33,13 @@ Fitweb recommends a recovery day after three consecutive active days and on week
 workouts in the current Monday-to-Sunday week. You can log recovery or choose to train anyway. An
 optional daily check-in and recent training ratings can suggest an easier workout or recovery.
 
+The programme roadmap adds Build (days 29–56, about 15–25 minutes), Advance (days 57–84, about
+20–30 minutes), and Continuous training (day 85 onward). After Day 28, Fitweb reviews logged
+workouts, duration, consistency, records, and exercise improvements. It recommends moving on,
+extending the stage, or prioritising recovery. You choose when to start Build. Day 29 is a familiar
+bridge workout. Later prescriptions and continuous workout generation are reserved for a future update,
+with easier repeats and skill practice available in the meantime.
+
 **Progression engine** — rule based and deliberately slow: a new variation is only *suggested* after
 three well-rated sessions that met every target across at least four days. Low form or high
 difficulty blocks it; repeated strain suggests a gentler week instead. You can always accept, stay,
@@ -70,6 +77,10 @@ scripts/         dev runner, local API runtime, post-build cleanup
 
 Install Node.js with npm. The project installs Bun locally as a development dependency.
 
+Development and build commands fetch the original Clash Display and Satoshi variable WOFF2 files
+from Fontshare on first use and serve them locally. Fontshare's [ITF Free Font License](public/fonts/FFL.txt)
+is included. The downloaded binaries are excluded from source control.
+
 ```sh
 npm ci
 npm run dev        # http://127.0.0.1:5174
@@ -104,6 +115,10 @@ Journey tracking adds `journey_sessions` and `journey_recovery_days` to the exis
 workout stores its prescription so it can resume after interruption. Programme credit is recorded
 atomically with completion, with one counted workout per account and programme day. Older workouts
 remain in history, and older sessions already in progress can still be finished.
+
+Stage transitions and post-foundation workouts use additive tables. The lifetime workout-day count
+uses completed activity across all recorded stages and the older workouts. Stage progress counts
+completed prescriptions independently from easier repeats, partial workouts, and recovery days.
 
 ---
 

@@ -133,7 +133,6 @@ export function PathwaysView({ data }: { data: Bootstrap }) {
     <div className="stack">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Five pathways</span>
           <h1>Development paths</h1>
           <p>
             Progression is measured by cleared variations and logged performance — never by a

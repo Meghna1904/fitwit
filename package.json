@@ -4,10 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/fetch-fonts.mjs",
     "dev": "bun scripts/dev.mjs",
+    "predev:client": "node scripts/fetch-fonts.mjs",
     "dev:client": "vite --host 127.0.0.1 --port 5173",
     "dev:worker": "bun scripts/dev-api.mjs",
+    "prebuild": "node scripts/fetch-fonts.mjs",
     "build": "vite build && node scripts/postbuild.mjs",
+    "prebuild:vercel": "node scripts/fetch-fonts.mjs",
     "build:vercel": "vite build --mode vercel",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.vercel.json",
     "test": "bun test"

@@ -833,31 +833,106 @@ describe('adaptive workout journey', () => {
       await logPrescription(user, legacy, MINIMUM_WORKOUT)
       expect((await finish(user, legacy)).status).toBe(200)
       expect((await stateFor(user)).journey.completed).toBe(0)
+      const changeStage = (toStage = 'build') => call(`/api/journey/stages/advance?${query()}`, user, 'POST', { fromStage: 'foundation', toStage })
+      expect((await changeStage()).status).toBe(409)
 
       const now = Date.now()
-      const earlier = now - 30 * 86_400_000
       const db = env.DB!
       const statements = JOURNEY_DAYS.slice(0, -1).flatMap((day) => {
         const id = `seed-${user}-${day.index}`
+        const date = now - (30 + (27 - day.index) * 2) * 86_400_000
         return [
-          db.prepare(`INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, completed_at, created_at)
-            VALUES (?, ?, ?, ?, 'completed', ?, ?, ?)`).bind(id, user, day.index, day.name, earlier, earlier, earlier),
+          db.prepare(`INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, completed_at, created_at, duration_seconds)
+            VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?)`).bind(id, user, day.index, day.name, date, date, date, 360),
           db.prepare(`INSERT INTO journey_sessions (session_id, owner_sub, kind, programme_day, workout_json, counted)
             VALUES (?, ?, 'programme', ?, ?, 1)`).bind(id, user, day.index, JSON.stringify(day)),
         ]
       })
       await db.batch(statements)
+      await db.prepare(`INSERT INTO set_logs (id, owner_sub, session_id, exercise_id, set_index, hold_seconds, difficulty, form, created_at)
+        VALUES (?, ?, ?, 'march-in-place', 1, 60, 2, 4, ?)`).bind(
+        'foundation-comparison', user, `seed-${user}-1`, now - 82 * 86_400_000,
+      ).run()
       expect((await stateFor(user)).journey).toMatchObject({ completed: 27, nextDay: { index: 28 } })
       const final = await doDay(user, 28)
       expect((await readSession(await finish(user, final), 200)).journey?.counted).toBe(true)
       const complete = await stateFor(user)
-      expect(complete.journey).toMatchObject({ completed: 28, total: 28, nextDay: null })
+      expect(complete.journey).toMatchObject({ completed: 28, total: 28, nextDay: null, lifetimeWorkoutDays: 28,
+        stage: { id: 'foundation', completed: 28, total: 28 },
+        review: { programmeWorkouts: 28, repeatWorkouts: 0, partialWorkouts: 0, durationSeconds: 27 * 360,
+          activeDays: 28, nextStage: { id: 'build' }, readiness: { kind: 'extend' } },
+      })
+      expect(complete.journey.review?.improvements).toContainEqual({ exerciseId: 'march-in-place', metric: 'seconds', first: 60, latest: 180 })
+      expect(complete.journey.review?.personalRecords.length).toBeGreaterThan(0)
+      expect(complete.journey.review!.activeWeeks).toBeLessThanOrEqual(complete.journey.review!.elapsedWeeks)
       expect(complete.dashboard.totalWorkouts).toBe(29)
       onDate('2026-11-06')
       expect((await begin(user, 28)).status).toBe(409)
-      expect((await stateFor(user)).journey.completed).toBe(28)
+      expect((await begin(user, 29)).status).toBe(409)
+      const repeat = await readSession(await call(`/api/sessions?${query()}`, user, 'POST', { kind: 'repeat' }))
+      expect(repeat.journey?.day.exerciseMinutes).toBe(14)
+      expect((await changeStage()).status).toBe(409)
+      await logPrescription(user, repeat, repeat.journey!.day)
+      expect((await readSession(await finish(user, repeat), 200)).journey?.counted).toBe(false)
+      expect((await stateFor(user)).journey).toMatchObject({ completed: 28, lifetimeWorkoutDays: 29, review: { repeatWorkouts: 1 } })
+
+      // Three comparably logged prescribed workouts support advancing at the same intensity.
+      const ratedWorkouts = JOURNEY_DAYS.slice(25, 27)
+      await db.batch(ratedWorkouts.flatMap((day) => day.items.flatMap((item) =>
+        Array.from({ length: item.sets }, (_, index) => db.prepare(`INSERT INTO set_logs
+          (id, owner_sub, session_id, exercise_id, set_index, reps, hold_seconds, difficulty, form, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 2, 4, ?)`)
+          .bind(`rated-${day.index}-${item.exerciseId}-${index}`, user, `seed-${user}-${day.index}`, item.exerciseId,
+            index + 1, item.reps ?? 0, item.hold ?? 0, now - 30 * 86_400_000)),
+      )))
+      expect((await stateFor(user)).journey.review?.readiness.kind).toBe('advance')
+      expect((await call('/api/journal', user, 'POST', { entryDate: '2026-11-06', energy: 3, sleep: 3, soreness: 5, difficulty: 2 })).status).toBe(200)
+      expect((await stateFor(user)).journey.review?.readiness.kind).toBe('recovery')
+      expect((await changeStage('advance')).status).toBe(409)
+      const transitions = await Promise.all([changeStage(), changeStage()])
+      expect(transitions.map((response) => response.status)).toEqual([200, 200])
+      const after = await stateFor(user)
+      expect(after.journey).toMatchObject({ completed: 28, lifetimeWorkoutDays: 29, stage: { id: 'build', completed: 0, total: 28 }, nextDay: { index: 29 } })
+      expect(after.activeSession).toBeNull()
+      expect(after.dashboard.totalWorkouts).toBe(30)
+      expect(after.skills.map((entry) => entry.state.currentExerciseId)).toEqual(complete.skills.map((entry) => entry.state.currentExerciseId))
+
+      onDate('2026-11-09')
+      const build = await doDay(user, 29)
+      expect((await readSession(await finish(user, build), 200)).journey?.counted).toBe(true)
+      const next = await stateFor(user)
+      expect(next.journey).toMatchObject({ completed: 29, lifetimeWorkoutDays: 30, stage: { id: 'build', completed: 1 }, nextDay: null })
+      const exported = await (await call('/api/export', user)).json() as { stageTransitions: unknown[]; journeySessions: unknown[] }
+      expect(exported.stageTransitions).toHaveLength(1)
+      expect(exported.journeySessions).toHaveLength(28)
     } finally {
       setSystemTime()
     }
-  }, 35_000)
+  }, 70_000)
+
+  test('lifetime workout days and calendar include history beyond the recent workout window', async () => {
+    const user = 'long-workout-history'
+    try {
+      onDate('2026-11-04')
+      expect((await stateFor(user)).journey.lifetimeWorkoutDays).toBe(0)
+      const first = Date.now() - 400 * 86_400_000
+      await env.DB!.prepare(`WITH RECURSIVE activity(day) AS (
+        SELECT 0 UNION ALL SELECT day + 1 FROM activity WHERE day < 400
+      ) INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, completed_at, created_at)
+        SELECT 'long-history-' || day, ?, 1, 'Archived workout', 'completed',
+          ? + day * 86400000, ? + day * 86400000, ? + day * 86400000 FROM activity`).bind(user, first, first, first).run()
+      await env.DB!.prepare(`INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, completed_at, created_at)
+        VALUES ('second-on-same-date', ?, 1, 'Second workout', 'completed', ?, ?, ?)`).bind(user, first, first, first).run()
+      const state = await stateFor(user)
+      expect(state.journey).toMatchObject({ lifetimeWorkoutDays: 401, completed: 0, stage: { id: 'foundation' } })
+      expect(state.dashboard.totalWorkouts).toBe(402)
+      const date = new Date(first).toISOString().slice(0, 10)
+      const { days } = (await (await call(`/api/calendar?month=${date.slice(0, 7)}&${query()}`, user)).json()) as { days: JourneyCalendarDay[] }
+      const firstDay = days.find((day) => day.date === date)
+      expect(firstDay?.status).toBe('completed')
+      expect(firstDay?.sessions).toHaveLength(2)
+    } finally {
+      setSystemTime()
+    }
+  }, 25_000)
 })

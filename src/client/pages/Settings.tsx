@@ -32,7 +32,6 @@ export function SettingsView({ data }: { data: Bootstrap }) {
     <div className="stack">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Account</span>
           <h1>Settings</h1>
           <p>Your preferences, data controls and the boundaries of this gentle programme.</p>
         </div>

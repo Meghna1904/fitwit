@@ -3,13 +3,14 @@ import type { FreebuffUser } from '@freebuff/auth'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { EASY_WALK_ID, PROGRAM } from '../shared/program.js'
-import { JOURNEY_DAYS, MINIMUM_WORKOUT, completedPrescription } from '../shared/journey.js'
-import { buildJourney } from './journey.js'
+import { FOUNDATION_STAGE, JOURNEY_DAYS, MINIMUM_WORKOUT, completedPrescription, nextProgrammeStage } from '../shared/journey.js'
+import { buildJourney, loadStageReview } from './journey.js'
 import { SKILLS, exerciseById } from '../shared/catalog.js'
 import { levelForXp, sessionXp } from '../shared/xp.js'
 import { defaultTargetsFor } from '../shared/progression.js'
 import type {
   Bootstrap,
+  ProgrammeStage,
   SessionSummary,
   WorkoutSession,
 } from '../shared/types.js'
@@ -18,6 +19,7 @@ import type { Database } from './database.js'
 import {
   ensureSchema,
   ensureUser,
+  JOURNEY_WORKOUTS,
   mapJournal,
   mapSession,
   mapSet,
@@ -46,16 +48,23 @@ type AppContext = {
 type Authenticate = (request: Request, env: Env) => Promise<FreebuffUser | null>
 
 const sessionWithJourney = `SELECT s.*, j.kind AS journey_kind, j.workout_json AS journey_workout_json,
-  j.counted AS journey_counted, j.log_version AS journey_log_version FROM sessions s
-  LEFT JOIN journey_sessions j ON j.session_id = s.id AND j.owner_sub = s.owner_sub`
+  j.counted AS journey_counted, j.log_version AS journey_log_version, j.storage AS journey_storage FROM sessions s
+  LEFT JOIN ${JOURNEY_WORKOUTS} j ON j.session_id = s.id AND j.owner_sub = s.owner_sub`
+
+const currentStage = `COALESCE((SELECT to_stage FROM journey_stage_transitions
+  WHERE owner_sub = ? ORDER BY entered_at DESC LIMIT 1), 'foundation')`
+
+function workoutTable(storage: SessionRow['journey_storage']) {
+  return storage === 'stage' ? 'journey_stage_sessions' : 'journey_sessions'
+}
 
 function lockWorkoutWrites(db: Database, sub: string) {
   // This row is created during authentication. Lock it before checking mutable workout state.
   return db.prepare('UPDATE settings SET updated_at = updated_at WHERE owner_sub = ?').bind(sub)
 }
 
-function updateWorkoutLogVersion(db: Database, sessionId: string, sub: string) {
-  return db.prepare(`UPDATE journey_sessions SET log_version = log_version + 1
+function updateWorkoutLogVersion(db: Database, sessionId: string, sub: string, storage: SessionRow['journey_storage']) {
+  return db.prepare(`UPDATE ${workoutTable(storage)} SET log_version = log_version + 1
     WHERE session_id = ? AND owner_sub = ?
     AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active')`)
     .bind(sessionId, sub, sessionId, sub)
@@ -158,6 +167,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         if (achievement.unlockedAt) ctx.unlocked.set(achievement.id, achievement.unlockedAt)
     }
     const journey = buildJourney(ctx)
+    if (journey.stage.total !== null && journey.stage.completed === journey.stage.total)
+      journey.review = await loadStageReview(db, ctx, journey.stage)
     const dashboard = buildDashboard(ctx, journey)
     let activeSession: WorkoutSession | null = null
     if (ctx.activeSession) {
@@ -194,11 +205,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   app.get('/api/calendar', async (c) => {
     const month = c.req.query('month')
-    if (!month || !/^\d{4}-\d{2}$/.test(month))
+    if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
       return c.json({ error: 'Select a valid month.' }, 400)
-    const { tzOffset, today } = clientDate(c)
-    const ctx = await loadContext(c.get('db'), c.get('user').sub, Date.now(), tzOffset, today)
-    return c.json(buildCalendar(ctx, month))
+    const { tzOffset } = clientDate(c)
+    return c.json(await buildCalendar(c.get('db'), c.get('user').sub, month, tzOffset))
   })
 
   app.get('/api/exercises/:id/history', async (c) => {
@@ -250,7 +260,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!isRecord(body))
       return c.json({ error: 'Choose a workout.' }, 400)
     const kind = body.kind
-    if (kind !== undefined && kind !== 'programme' && kind !== 'minimum' && kind !== 'skill')
+    if (kind !== undefined && kind !== 'programme' && kind !== 'minimum' && kind !== 'skill' && kind !== 'repeat')
       return c.json({ error: 'Choose a workout.' }, 400)
     const db = c.get('db')
     const sub = c.get('user').sub
@@ -273,9 +283,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const dayEnd = dayStart + 86_400_000
     // The legacy request body remains supported for older clients and does not earn journey credit.
     let day = PROGRAM.find((entry) => entry.index === body.dayIndex)
+    let stage: ProgrammeStage = FOUNDATION_STAGE
     if (kind) {
       const context = await loadContext(db, sub, now, tzOffset, today)
       const journey = buildJourney(context)
+      stage = journey.stage
       if (journey.workedOutToday) return c.json({ error: 'You’ve already trained today. Your next workout will be ready tomorrow.' }, 409)
       if (journey.recommendation.kind === 'recovery' && body.overrideRecovery !== true)
         return c.json({ error: 'Today is recommended for recovery. Choose to train anyway to continue.' }, 409)
@@ -297,6 +309,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
             { exerciseId: exercise.id, sets: state.targetSets, reps: state.targetReps ?? undefined, hold: state.targetHold ?? undefined },
           ],
         }
+      } else if (kind === 'repeat') {
+        day = journey.repeatDay ?? undefined
       } else {
         day = kind === 'minimum' ? MINIMUM_WORKOUT : journey.nextDay ?? undefined
       }
@@ -304,20 +318,27 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!day) return c.json({ error: 'Workout day not found.' }, 400)
 
     const id = crypto.randomUUID()
+    const useStageStorage = kind === 'repeat' || (kind === 'programme' && stage.id !== FOUNDATION_STAGE.id)
     const insert = db.prepare(
       `INSERT INTO sessions (id, owner_sub, day_index, day_name, status, started_at, created_at)
        SELECT ?, ?, ?, ?, 'active', ?, ?
        WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE owner_sub = ? AND status = 'active')
        AND (? = 0 OR NOT EXISTS (
-         SELECT 1 FROM sessions s JOIN journey_sessions j ON j.session_id = s.id
+         SELECT 1 FROM sessions s JOIN ${JOURNEY_WORKOUTS} j ON j.session_id = s.id
          WHERE s.owner_sub = ? AND s.status = 'completed' AND s.completed_at >= ? AND s.completed_at < ?
        ))
        AND (? <> 'programme' OR ? = (
-         SELECT COUNT(*) + 1 FROM journey_sessions WHERE owner_sub = ? AND counted = 1
-       )) RETURNING *`,
-    ).bind(id, sub, day.index, day.name, now, now, sub, kind ? 1 : 0, sub, dayStart, dayEnd, kind ?? 'legacy', day.index, sub)
+         SELECT COUNT(*) + 1 FROM ${JOURNEY_WORKOUTS} j WHERE owner_sub = ? AND counted = 1
+       ))
+       AND (? = 0 OR ${currentStage} = ?) RETURNING *`,
+    ).bind(id, sub, day.index, day.name, now, now, sub, kind ? 1 : 0, sub, dayStart, dayEnd, kind ?? 'legacy', day.index, sub,
+      useStageStorage ? 1 : 0, sub, stage.id)
     const statements = [lockWorkoutWrites(db, sub), insert]
-    if (kind) statements.push(db.prepare(
+    if (kind && useStageStorage) statements.push(db.prepare(
+      `INSERT INTO journey_stage_sessions (session_id, owner_sub, stage_id, kind, programme_day, workout_json)
+       SELECT id, owner_sub, ?, ?, ?, ? FROM sessions WHERE id = ? AND owner_sub = ?`,
+    ).bind(stage.id, kind, kind === 'programme' ? day.index : null, JSON.stringify(day), id, sub))
+    else if (kind) statements.push(db.prepare(
       `INSERT INTO journey_sessions (session_id, owner_sub, kind, programme_day, workout_json)
        SELECT id, owner_sub, ?, ?, ? FROM sessions WHERE id = ? AND owner_sub = ?`,
     ).bind(kind, kind === 'programme' ? day.index : null, JSON.stringify(day), id, sub))
@@ -329,6 +350,36 @@ export function createApp(authenticate: Authenticate = currentUser) {
       return c.json({ error: 'Your workout status has changed. Refresh to see your progress.' }, 409)
     }
     return c.json({ session: { ...mapSession({ ...row, journey_kind: kind, journey_workout_json: kind ? JSON.stringify(day) : null }), sets: [] } }, 201)
+  })
+
+  app.post('/api/journey/stages/advance', async (c) => {
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!isRecord(body) || typeof body.fromStage !== 'string' || typeof body.toStage !== 'string')
+      return c.json({ error: 'Choose the programme stage to start.' }, 400)
+    const { fromStage, toStage } = body
+    const db = c.get('db')
+    const sub = c.get('user').sub
+    const now = Date.now()
+    const { tzOffset } = clientDate(c)
+    const stage = buildJourney(await loadContext(db, sub, now, tzOffset, localKey(now, tzOffset))).stage
+    const alreadyApplied = () => db.prepare(`SELECT to_stage FROM journey_stage_transitions
+      WHERE owner_sub = ? AND from_stage = ? AND to_stage = ?`)
+      .bind(sub, fromStage, toStage).first()
+    if (stage.id !== fromStage && await alreadyApplied()) return c.json({ ok: true })
+    const next = nextProgrammeStage(stage.id)
+    if (stage.id !== fromStage || next?.id !== toStage || stage.lastDay === null || stage.completed !== stage.total)
+      return c.json({ error: 'Complete this stage before moving on.' }, 409)
+    const [, applied] = await db.batch([
+      lockWorkoutWrites(db, sub),
+      db.prepare(`INSERT INTO journey_stage_transitions (owner_sub, from_stage, to_stage, entered_at)
+        SELECT ?, ?, ?, ? WHERE ${currentStage} = ?
+        AND NOT EXISTS (SELECT 1 FROM sessions WHERE owner_sub = ? AND status = 'active')
+        AND ? = (SELECT COUNT(*) FROM ${JOURNEY_WORKOUTS} j WHERE owner_sub = ? AND counted = 1)
+        ON CONFLICT DO NOTHING RETURNING to_stage`)
+        .bind(sub, stage.id, next.id, now, sub, stage.id, sub, stage.lastDay, sub),
+    ])
+    if (applied?.results.length || await alreadyApplied()) return c.json({ ok: true })
+    return c.json({ error: 'Finish or cancel the active workout before moving on.' }, 409)
   })
 
   app.post('/api/journey/recovery', async (c) => {
@@ -387,7 +438,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
            difficulty = excluded.difficulty, form = excluded.form, created_at = excluded.created_at
          RETURNING *`,
       ).bind(id, sub, sessionId, exercise.id, setIndex, reps, holdSeconds, difficulty, form, now, sessionId, sub),
-      updateWorkoutLogVersion(db, sessionId, sub),
+      updateWorkoutLogVersion(db, sessionId, sub, session.journey_storage),
     ]
     if (skill) {
       statements.push(db.prepare(
@@ -414,7 +465,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       db.prepare(`DELETE FROM set_logs WHERE id = ? AND session_id = ? AND owner_sub = ?
         AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active') RETURNING id`)
         .bind(c.req.param('setId'), sessionId, sub, sessionId, sub),
-      updateWorkoutLogVersion(db, sessionId, sub),
+      updateWorkoutLogVersion(db, sessionId, sub, 'original'),
+      updateWorkoutLogVersion(db, sessionId, sub, 'stage'),
     ])
     return removed?.results.length ? c.json({ ok: true }) : c.json({ error: 'Active set not found.' }, 404)
   })
@@ -544,11 +596,12 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const journey = mapSession(row).journey
     const countsForJourney = journey?.kind === 'programme' && completedPrescription(journey.day, sets)
     const logVersion = row.journey_log_version ?? 0
-    const currentLogVersion = 'COALESCE((SELECT log_version FROM journey_sessions WHERE session_id = ? AND owner_sub = ?), 0) = ?'
+    const table = workoutTable(row.journey_storage)
+    const currentLogVersion = `COALESCE((SELECT log_version FROM ${table} WHERE session_id = ? AND owner_sub = ?), 0) = ?`
     const [, credited, , completed] = await db.batch([
       lockWorkoutWrites(db, sub),
-      db.prepare(`UPDATE journey_sessions SET counted = 1 WHERE session_id = ? AND owner_sub = ? AND ? = 1 AND log_version = ?
-        AND programme_day = (SELECT COUNT(*) + 1 FROM journey_sessions WHERE owner_sub = ? AND counted = 1)
+      db.prepare(`UPDATE ${table} SET counted = 1 WHERE session_id = ? AND owner_sub = ? AND ? = 1 AND log_version = ?
+        AND programme_day = (SELECT COUNT(*) + 1 FROM ${JOURNEY_WORKOUTS} j WHERE owner_sub = ? AND counted = 1)
         AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND owner_sub = ? AND status = 'active') RETURNING session_id`)
         .bind(sessionId, sub, countsForJourney ? 1 : 0, logVersion, sub, sessionId, sub),
       db
@@ -963,7 +1016,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.get('/api/export', async (c) => {
     const db = c.get('db')
     const sub = c.get('user').sub
-    const [profile, settings, sessions, sets, skills, progression, achievements, journal, measurements, xp, journeySessions, recoveryDays] =
+    const [profile, settings, sessions, sets, skills, progression, achievements, journal, measurements, xp, journeySessions, recoveryDays, stageSessions, stageTransitions] =
       await Promise.all([
         db.prepare('SELECT * FROM profiles WHERE owner_sub = ?').bind(sub).all(),
         db.prepare('SELECT * FROM settings WHERE owner_sub = ?').bind(sub).all(),
@@ -977,6 +1030,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         db.prepare('SELECT * FROM xp_events WHERE owner_sub = ? ORDER BY created_at').bind(sub).all(),
         db.prepare('SELECT * FROM journey_sessions WHERE owner_sub = ?').bind(sub).all(),
         db.prepare('SELECT day_key FROM journey_recovery_days WHERE owner_sub = ? ORDER BY day_key').bind(sub).all(),
+        db.prepare('SELECT * FROM journey_stage_sessions WHERE owner_sub = ?').bind(sub).all(),
+        db.prepare('SELECT * FROM journey_stage_transitions WHERE owner_sub = ? ORDER BY entered_at').bind(sub).all(),
       ])
           c.header('Content-Disposition', 'attachment; filename="solo-leveling-export.json"')
     return c.json({
@@ -993,6 +1048,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       xp: xp.results,
       journeySessions: journeySessions.results,
       recoveryDays: recoveryDays.results,
+      stageSessions: stageSessions.results,
+      stageTransitions: stageTransitions.results,
     })
   })
 

@@ -1,4 +1,18 @@
-import type { JourneyDay, PlanDay, PlanItem } from './types.js'
+import type { JourneyDay, PlanDay, PlanItem, ProgrammeStage, ProgrammeStageId } from './types.js'
+
+export const PROGRAMME_STAGES: readonly ProgrammeStage[] = [
+  { id: 'foundation', name: 'Beginner foundation', firstDay: 1, lastDay: 28, minutes: '5–20 min' },
+  { id: 'build', name: 'Build', firstDay: 29, lastDay: 56, minutes: '15–25 min' },
+  { id: 'advance', name: 'Advance', firstDay: 57, lastDay: 84, minutes: '20–30 min' },
+  { id: 'continuous', name: 'Continuous training', firstDay: 85, lastDay: null, minutes: 'Flexible duration' },
+]
+
+export const FOUNDATION_STAGE = PROGRAMME_STAGES[0]!
+
+export function nextProgrammeStage(id: ProgrammeStageId): ProgrammeStage | null {
+  const position = PROGRAMME_STAGES.findIndex((stage) => stage.id === id)
+  return PROGRAMME_STAGES[position + 1] ?? null
+}
 
 export const JOURNEY_PHASES = [
   { name: 'Activation', minutes: '5–7', durations: [5, 5, 6, 6, 7, 7, 7] },
@@ -79,6 +93,22 @@ export const JOURNEY_DAYS: JourneyDay[] = JOURNEY_PHASES.flatMap((phase, phaseIn
     }
   }),
 )
+
+// Each stage supplies its own prescriptions. Day 29 is a familiar bridge into Build.
+const STAGE_WORKOUTS: Partial<Record<ProgrammeStageId, readonly JourneyDay[]>> = {
+  foundation: JOURNEY_DAYS,
+  build: [{
+    ...JOURNEY_DAYS[21]!,
+    index: 29,
+    name: 'Day 29 — Mobility & balance',
+    phase: 'Build',
+  }],
+}
+
+export function stageWorkout(stage: ProgrammeStage, day: number): JourneyDay | null {
+  if (day < stage.firstDay || (stage.lastDay !== null && day > stage.lastDay)) return null
+  return STAGE_WORKOUTS[stage.id]?.find((workout) => workout.index === day) ?? null
+}
 
 export const MINIMUM_WORKOUT: PlanDay = {
   index: 0,

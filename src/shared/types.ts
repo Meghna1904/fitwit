@@ -67,10 +67,35 @@ export type PlanDay = {
   items: PlanItem[]
 }
 
-export type JourneyWorkoutKind = 'programme' | 'minimum' | 'skill'
+export type JourneyWorkoutKind = 'programme' | 'minimum' | 'skill' | 'repeat'
+
+export type ProgrammeStageId = 'foundation' | 'build' | 'advance' | 'continuous'
+
+export type ProgrammeStage = {
+  id: ProgrammeStageId
+  name: string
+  firstDay: number
+  lastDay: number | null
+  minutes: string
+}
+
+export type StageReview = {
+  stage: ProgrammeStage
+  nextStage: ProgrammeStage | null
+  programmeWorkouts: number
+  repeatWorkouts: number
+  partialWorkouts: number
+  durationSeconds: number
+  activeDays: number
+  activeWeeks: number
+  elapsedWeeks: number
+  improvements: { exerciseId: string; metric: 'reps' | 'seconds'; first: number; latest: number }[]
+  personalRecords: { exerciseId: string; label: string }[]
+  readiness: { kind: 'advance' | 'extend' | 'recovery'; reason: string }
+}
 
 export type JourneyDay = PlanDay & {
-  phase: 'Activation' | 'Foundation' | 'Strength' | 'Endurance'
+  phase: string
   emphasis: 'Strength' | 'Mobility'
 }
 
@@ -78,6 +103,10 @@ export type JourneyState = {
   completed: number
   total: number
   nextDay: JourneyDay | null
+  stage: ProgrammeStage & { completed: number; total: number | null }
+  lifetimeWorkoutDays: number
+  repeatDay: PlanDay | null
+  review: StageReview | null
   minimumMinutes: number
   workedOutToday: boolean
   recoveryLogged: boolean

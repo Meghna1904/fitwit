@@ -224,13 +224,26 @@ export function Stat({
   icon?: IconName
   accent?: boolean
 }) {
+  const valueText = typeof value === 'string' || typeof value === 'number' ? String(value) : null
+  const digits = valueText?.split(/(\d)/)
   return (
     <div className={`stat ${accent ? 'stat--accent' : ''}`}>
       <span className="stat__label">
         {icon && <Icon name={icon} size={13} />}
         {label}
       </span>
-      <strong className="stat__value">{value}</strong>
+      <strong className="stat__value">
+        {digits && digits.length > 1 ? (
+          <>
+            <span className="visually-hidden">{valueText}</span>
+            <span aria-hidden="true">
+              {digits.map((part, index) => index % 2 === 0 ? part : (
+                <span className="stat__digit" key={index}>{part}</span>
+              ))}
+            </span>
+          </>
+        ) : value}
+      </strong>
       {note && <span className="stat__note">{note}</span>}
     </div>
   )

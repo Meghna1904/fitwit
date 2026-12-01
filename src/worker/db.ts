@@ -138,7 +138,41 @@ const schema = [
     day_key TEXT NOT NULL,
     PRIMARY KEY (owner_sub, day_key)
   )`,
+  `CREATE TABLE IF NOT EXISTS journey_stage_sessions (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    owner_sub TEXT NOT NULL,
+    stage_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('programme', 'repeat')),
+    programme_day INTEGER CHECK (programme_day > 28),
+    workout_json TEXT NOT NULL,
+    log_version INTEGER NOT NULL DEFAULT 0,
+    counted INTEGER NOT NULL DEFAULT 0 CHECK (counted IN (0, 1)),
+    CHECK (counted = 0 OR kind = 'programme'),
+    CHECK ((kind = 'programme' AND programme_day IS NOT NULL) OR
+           (kind = 'repeat' AND programme_day IS NULL))
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS journey_stage_counted_day
+    ON journey_stage_sessions(owner_sub, programme_day) WHERE counted = 1`,
+  `CREATE INDEX IF NOT EXISTS journey_stage_owner ON journey_stage_sessions(owner_sub, stage_id)`,
+  `CREATE TABLE IF NOT EXISTS journey_stage_transitions (
+    owner_sub TEXT NOT NULL,
+    from_stage TEXT NOT NULL,
+    to_stage TEXT NOT NULL,
+    entered_at BIGINT NOT NULL,
+    PRIMARY KEY (owner_sub, from_stage),
+    UNIQUE (owner_sub, to_stage)
+  )`,
 ]
+
+// The original Day 1–28 rows and any interrupted workouts remain where they were saved.
+export const JOURNEY_WORKOUTS = `(
+  SELECT session_id, owner_sub, kind, programme_day, workout_json, log_version, counted,
+         CASE WHEN kind = 'programme' THEN 'foundation' END AS stage_id, 'original' AS storage
+  FROM journey_sessions
+  UNION ALL
+  SELECT session_id, owner_sub, kind, programme_day, workout_json, log_version, counted, stage_id, 'stage' AS storage
+  FROM journey_stage_sessions
+)`
 
 const ready = new WeakMap<Database, Promise<void>>()
 
@@ -251,6 +285,7 @@ export type SessionRow = {
   journey_workout_json?: string | null
   journey_counted?: number | null
   journey_log_version?: number | null
+  journey_storage?: 'original' | 'stage' | null
 }
 
 export const mapSession = (row: SessionRow): WorkoutSession => ({

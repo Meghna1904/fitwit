@@ -65,7 +65,6 @@ export function LibraryView({ data }: { data: Bootstrap }) {
     <div className="stack">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Exercise library</span>
           <h1>{EXERCISES.length} movements, no gym required</h1>
           <p>
             Every exercise works at home with bodyweight, floor, wall or optional household support.

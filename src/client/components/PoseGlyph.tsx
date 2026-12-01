@@ -33,13 +33,7 @@ export function PoseGlyph({
   return (
     <div className={`pose-glyph pose-glyph--${size}`} role="img" aria-label={label ?? `${category} position illustration`}>
       <svg viewBox="0 0 160 120" fill="none" aria-hidden="true">
-        <defs>
-          <pattern id="pose-grid" width="16" height="16" patternUnits="userSpaceOnUse">
-            <path d="M16 0H0V16" stroke="rgba(255,255,255,0.06)" strokeWidth="1" fill="none" />
-          </pattern>
-        </defs>
-        <rect width="160" height="120" fill="url(#pose-grid)" />
-        <line x1="20" y1="112" x2="140" y2="112" stroke="rgba(185,255,59,0.35)" strokeWidth="1.5" />
+        <line x1="24" y1="112" x2="136" y2="112" stroke="var(--line-strong)" strokeWidth="1" />
         <circle cx="84" cy="24" r="7" stroke="var(--accent)" strokeWidth="1.8" />
         <path
           d={POSES[category]}

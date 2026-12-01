@@ -108,7 +108,6 @@ export function JournalView({ data }: { data: Bootstrap }) {
     <div className="stack">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Recovery & journal</span>
           <h1>Listen to the body</h1>
           <p>
             Record how training actually felt. Recovery entries are reflections, not medical data, and

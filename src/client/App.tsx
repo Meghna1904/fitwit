@@ -101,7 +101,7 @@ function Shell() {
     const next = darkMode ? 'light' : 'dark'
     document.documentElement.dataset.theme = next
     document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute(
-      'content', next === 'dark' ? '#101419' : '#fdf7f5',
+      'content', next === 'dark' ? '#0c0c0e' : '#faf8f9',
     )
     setDarkMode(next === 'dark')
     try {
@@ -143,8 +143,7 @@ function Shell() {
     return (
       <div className="splash">
         <div className="splash__mark">
-          <span>FIT</span>
-          <span>WEB</span>
+          Fit<span>web</span>
         </div>
         <Loading label="Opening your training space" />
       </div>
@@ -156,16 +155,13 @@ function Shell() {
         <div className="auth-card">
           <div className="auth-card__top">
             <div className="splash__mark">
-              <span>FIT</span>
-              <span>WEB</span>
+              Fit<span>web</span>
             </div>
             {themeToggle}
           </div>
-          <span className="eyebrow">Beginner-friendly home training</span>
           <h1>Your training record is private.</h1>
           <p>
-            Sign in to keep your workouts, gentle progression and journal in an account only you
-            can read. Nothing is ever opened anonymously.
+            Sign in to see your workouts, progress, and journal.
           </p>
           {session?.mode === 'neon' ? <AccountForm /> : session?.mode === 'freebuff' ? (
             <a className="btn btn--primary btn--lg" href="/auth/freebuff/signin?returnTo=%2F">
@@ -191,8 +187,7 @@ function Shell() {
     return (
       <div className="splash">
         <div className="splash__mark">
-          <span>FIT</span>
-          <span>WEB</span>
+          Fit<span>web</span>
         </div>
         {error ? (
           <div className="auth-card auth-card--inline">
@@ -238,7 +233,7 @@ function Shell() {
               <Icon name="bolt" size={18} />
             </span>
             <span className="brand__word">
-              FIT<span>WEB</span>
+              Fit<span>web</span>
             </span>
           </a>
           {themeToggle}
@@ -289,7 +284,7 @@ function Shell() {
             }}
           >
             <span className="brand__word">
-              FIT<span>WEB</span>
+              Fit<span>web</span>
             </span>
           </a>
           <div className="row">

@@ -12,7 +12,7 @@ import type {
   WorkoutSession,
 } from '../../shared/types'
 import { Icon } from '../components/icons'
-import { JourneyWorkout } from '../components/Journey'
+import { JourneyWorkout, StageReviewPanel } from '../components/Journey'
 import { PoseGlyph } from '../components/PoseGlyph'
 import {
   Button,
@@ -101,7 +101,7 @@ function SummaryScreen({ report, data }: { report: FinishReport; data: Bootstrap
   const { summary, dayName, journey } = report
   const today = localTodayKey()
   const existing = data.journal.find((entry) => entry.entryDate === today)
-  const [checkInOpen, setCheckInOpen] = useState(true)
+  const [checkInOpen, setCheckInOpen] = useState(!data.journey.review)
   const [busy, setBusy] = useState(false)
   const [advice, setAdvice] = useState('')
   const [checkIn, setCheckIn] = useState({
@@ -134,9 +134,12 @@ function SummaryScreen({ report, data }: { report: FinishReport; data: Bootstrap
         <h1>Workout saved</h1>
         <p>{dayName}</p>
         {journey && <p>{journey.counted
-          ? data.journey.nextDay ? `Day ${data.journey.nextDay.index} is next.` : 'You completed all 28 programme workouts.'
+          ? data.journey.review ? `${data.journey.review.stage.name} is complete.`
+            : data.journey.nextDay ? `Day ${data.journey.nextDay.index} is next.` : 'Your programme progress is saved.'
           : journey.kind === 'programme' ? 'This workout counts towards weekly activity. Repeat this programme day when you’re ready.' : 'This workout counts towards weekly activity.'}</p>}
       </div>
+
+      {data.journey.review && <StageReviewPanel review={data.journey.review} hasActiveWorkout={false} />}
 
       <div className="summary-grid">
         <Stat label="Duration" value={formatDuration(summary.durationSeconds)} icon="clock" />
@@ -229,7 +232,10 @@ export function TrainView({ data }: { data: Bootstrap }) {
   if (report) return <SummaryScreen report={report} data={data} />
   if (data.activeSession)
     return <WorkoutMode key={data.activeSession.id} session={data.activeSession} data={data} onComplete={setReport} />
-  return <div className="stack"><JourneyWorkout data={data} /></div>
+  return <div className="stack">
+    {data.journey.review && <StageReviewPanel review={data.journey.review} hasActiveWorkout={false} />}
+    <JourneyWorkout data={data} />
+  </div>
 }
 
 function WorkoutMode({

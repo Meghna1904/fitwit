@@ -39,6 +39,7 @@ import {
   mapMeasurement,
   mapSession,
   mapSet,
+  JOURNEY_WORKOUTS,
   parseSchedule,
   type JournalRow,
   type MeasurementRow,
@@ -82,6 +83,9 @@ export type UserContext = {
   journal: JournalRow[]
   measurements: MeasurementRow[]
   journeyCompleted: number
+  lifetimeWorkoutDays: number
+  lifetimeWorkouts: number
+  journeyStage: string | null
   recoveryDays: Set<string>
   lastDiscomfortAt: number
 }
@@ -147,7 +151,7 @@ export async function loadContext(
     db
       .prepare(
         `SELECT s.*, j.kind AS journey_kind, j.workout_json AS journey_workout_json, j.counted AS journey_counted
-         FROM sessions s LEFT JOIN journey_sessions j ON j.session_id = s.id AND j.owner_sub = s.owner_sub
+         FROM sessions s LEFT JOIN ${JOURNEY_WORKOUTS} j ON j.session_id = s.id AND j.owner_sub = s.owner_sub
          WHERE s.owner_sub = ? AND s.status IN ('completed', 'active')
          ORDER BY s.started_at DESC LIMIT 400`,
       )
@@ -179,9 +183,13 @@ export async function loadContext(
     db
       .prepare('SELECT * FROM measurements WHERE owner_sub = ? ORDER BY measured_at DESC LIMIT 60')
       .bind(sub),
-    db.prepare('SELECT COUNT(*) AS count FROM journey_sessions WHERE owner_sub = ? AND counted = 1').bind(sub),
+    db.prepare(`SELECT COUNT(*) AS count FROM ${JOURNEY_WORKOUTS} j WHERE owner_sub = ? AND counted = 1`).bind(sub),
     db.prepare('SELECT day_key FROM journey_recovery_days WHERE owner_sub = ?').bind(sub),
     db.prepare("SELECT MAX(created_at) AS latest FROM progression_events WHERE owner_sub = ? AND action = 'discomfort'").bind(sub),
+    db.prepare(`SELECT COUNT(*) AS workouts,
+      COUNT(DISTINCT CAST((COALESCE(completed_at, started_at) - ?) / 86400000 AS BIGINT)) AS days
+      FROM sessions WHERE owner_sub = ? AND status = 'completed'`).bind(tzOffset * 60_000, sub),
+    db.prepare('SELECT to_stage FROM journey_stage_transitions WHERE owner_sub = ? ORDER BY entered_at DESC LIMIT 1').bind(sub),
   ])) as unknown as BatchResult[]
 
   const rows = <T,>(index: number): T[] => (batch[index]?.results ?? []) as T[]
@@ -196,6 +204,7 @@ export async function loadContext(
   const claimedRows = rows<{ ref: string }>(8)
   const journalRows = rows<JournalRow>(9)
   const measurementRows = rows<MeasurementRow>(10)
+  const lifetime = rows<{ days: number; workouts: number }>(14)[0]
 
   const sessions = sessionRows.map(mapSession)
   const bestByExercise = new Map<string, { reps: number; hold: number }>()
@@ -241,6 +250,9 @@ export async function loadContext(
     journal: journalRows,
     measurements: measurementRows,
     journeyCompleted: Number(rows<{ count: number }>(11)[0]?.count ?? 0),
+    lifetimeWorkoutDays: Number(lifetime?.days ?? 0),
+    lifetimeWorkouts: Number(lifetime?.workouts ?? 0),
+    journeyStage: rows<{ to_stage: string }>(15)[0]?.to_stage ?? null,
     recoveryDays: new Set(rows<{ day_key: string }>(12).map((row) => row.day_key)),
     lastDiscomfortAt: Number(rows<{ latest: number | null }>(13)[0]?.latest ?? 0),
   }
@@ -439,7 +451,7 @@ function buildStats(ctx: UserContext, pathways: PathwayProgress[]): FitnessStats
   )
 
   return {
-    workouts: ctx.sessions.length,
+    workouts: ctx.lifetimeWorkouts,
     fullWeek,
     bestStreak: computeStreaks(ctx).best,
     bestPushupReps: best(pushChain),
@@ -619,7 +631,7 @@ export function buildDashboard(ctx: UserContext, journey: JourneyState): Dashboa
       createdAt: ctx.profile.createdAt,
     },
     level,
-    totalWorkouts: ctx.sessions.length,
+    totalWorkouts: ctx.lifetimeWorkouts,
     streak: streaks.current,
     bestStreak: streaks.best,
     week: {
@@ -630,7 +642,7 @@ export function buildDashboard(ctx: UserContext, journey: JourneyState): Dashboa
     },
     today: {
       dayIndex: today?.index ?? 0,
-      dayName: today?.name ?? 'Programme complete',
+      dayName: today?.name ?? `${journey.stage.name} ${journey.stage.completed === journey.stage.total ? 'complete' : 'training'}`,
       focus: today?.focus ?? ['mobility'],
       isRestDay: journey.recommendation.kind === 'recovery',
       activeSessionId: ctx.activeSession?.id ?? null,
@@ -833,29 +845,43 @@ export function workoutDate(session: WorkoutSession, tzOffset: number): string {
   return localKey(session.completedAt ?? session.startedAt, tzOffset)
 }
 
-export function buildCalendar(
-  ctx: UserContext,
+export async function buildCalendar(
+  db: Database,
+  sub: string,
   monthKey: string,
-): { days: JourneyCalendarDay[]; month: string } {
-  const [year, month] = monthKey.split('-').map(Number)
-  const daysInMonth = new Date(Date.UTC(year!, month!, 0)).getUTCDate()
+  tzOffset: number,
+): Promise<{ days: JourneyCalendarDay[]; month: string }> {
+  const start = new Date(`${monthKey}-01T00:00:00Z`)
+  const next = new Date(start)
+  next.setUTCMonth(next.getUTCMonth() + 1)
+  const nextMonthKey = next.toISOString().slice(0, 10)
+  const offset = tzOffset * 60_000
+  const [workouts, recovery] = await db.batch([
+    db.prepare(`SELECT s.*, j.kind AS journey_kind, j.workout_json AS journey_workout_json, j.counted AS journey_counted
+      FROM sessions s LEFT JOIN ${JOURNEY_WORKOUTS} j ON j.session_id = s.id AND j.owner_sub = s.owner_sub
+      WHERE s.owner_sub = ? AND s.status IN ('completed', 'active')
+      AND COALESCE(s.completed_at, s.started_at) >= ? AND COALESCE(s.completed_at, s.started_at) < ?
+      ORDER BY s.started_at`).bind(sub, start.getTime() + offset, next.getTime() + offset),
+    db.prepare('SELECT day_key FROM journey_recovery_days WHERE owner_sub = ? AND day_key >= ? AND day_key < ?')
+      .bind(sub, `${monthKey}-01`, nextMonthKey),
+  ])
+  const history = ((workouts?.results ?? []) as SessionRow[]).map(mapSession)
+  const recoveryDays = new Set(((recovery?.results ?? []) as { day_key: string }[]).map((row) => row.day_key))
+  const daysInMonth = (next.getTime() - start.getTime()) / DAY
   const days: JourneyCalendarDay[] = []
   for (let day = 1; day <= daysInMonth; day += 1) {
     const date = `${monthKey}-${pad(day)}`
     const weekday = weekdayOfKey(date)
-    const sessions = ctx.sessions
-      .concat(ctx.activeSession ? [ctx.activeSession] : [])
-      .filter((session) => workoutDate(session, ctx.tzOffset) === date)
+    const onDate = history.filter((session) => workoutDate(session, tzOffset) === date)
+    const sessions = onDate
       .map((session) => ({
         id: session.id,
         dayName: session.dayName,
         durationSeconds: session.durationSeconds,
         programmeDay: session.journey?.counted ? session.journey.day.index : null,
       }))
-    const hasActive = sessions.some(
-      (session) => session.id === ctx.activeSession?.id,
-    )
-    const completed = sessions.some((session) => session.id !== ctx.activeSession?.id)
+    const hasActive = onDate.some((session) => session.status === 'active')
+    const completed = onDate.some((session) => session.status === 'completed')
     days.push({
       date,
       weekday,
@@ -864,7 +890,7 @@ export function buildCalendar(
         ? 'active'
         : completed
           ? 'completed'
-          : ctx.recoveryDays.has(date) ? 'rest' : 'open',
+          : recoveryDays.has(date) ? 'rest' : 'open',
     })
   }
   return { days, month: monthKey }

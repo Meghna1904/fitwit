@@ -62,7 +62,7 @@ export function LineChart({
   showArea?: boolean
 }) {
   const width = 640
-  const padding = { top: 18, right: 14, bottom: 24, left: 30 }
+  const padding = { top: 18, right: 22, bottom: 28, left: 58 }
   const max = Math.max(1, ...data.map((point) => point.value))
   const innerWidth = width - padding.left - padding.right
   const innerHeight = height - padding.top - padding.bottom
@@ -88,12 +88,6 @@ export function LineChart({
         aria-label={`Line chart: ${data.map((d) => `${d.label} ${d.value}${unit}`).join(', ')}`}
         style={{ width: '100%', height: 'auto' }}
       >
-        <defs>
-          <linearGradient id="line-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
         {[0, 0.5, 1].map((line) => (
           <g key={line}>
             <line
@@ -105,17 +99,17 @@ export function LineChart({
               strokeDasharray={line === 0 ? undefined : '3 6'}
             />
             <text
-              x={2}
+              x={padding.left - 8}
               y={padding.top + innerHeight - innerHeight * line + 4}
               fill="var(--grey-3)"
-              fontSize="9"
-              fontFamily="var(--mono)"
+              textAnchor="end"
+              className="chart__line-label"
             >
               {numberFormat.format(Math.round(max * line))}
             </text>
           </g>
         ))}
-        {showArea && area && <path d={area} fill="url(#line-fill)" />}
+        {showArea && area && <path d={area} fill="var(--accent-tint)" />}
         {line && <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" />}
         {coordinates.map((point) => (
           <circle key={`${point.label}-${point.x}`} cx={point.x} cy={point.y} r="3" fill="var(--bg)" stroke="var(--accent)" strokeWidth="2">
@@ -129,9 +123,8 @@ export function LineChart({
               x={padding.left + index * step}
               y={height - 6}
               fill="var(--grey-3)"
-              fontSize="9"
               textAnchor="middle"
-              fontFamily="var(--mono)"
+              className="chart__line-label"
             >
               {point.label}
             </text>

@@ -28,7 +28,6 @@ export function AchievementsView({ data }: { data: Bootstrap }) {
     <div className="stack">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Progression system</span>
           <h1>Achievements</h1>
           <p>
             See the records, levels and achievements you’ve earned through training.
@@ -42,7 +41,6 @@ export function AchievementsView({ data }: { data: Bootstrap }) {
           <span className="level-hex__label">rank</span>
         </div>
         <div className="rank-banner__body">
-          <span className="eyebrow">Fitness level</span>
           <h2>
             Level {dashboard.level.level} · Rank {dashboard.level.rank}
           </h2>
